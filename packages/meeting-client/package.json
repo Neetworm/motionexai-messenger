@@ -1,0 +1,23 @@
+{
+  "name": "@motionexai/meeting-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LiveKit client wrapper for MotionexAI Messenger meetings",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "rimraf dist"
+  },
+  "dependencies": {
+    "livekit-client": "2.26.2"
+  }
+}

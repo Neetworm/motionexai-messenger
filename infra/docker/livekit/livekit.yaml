@@ -1,0 +1,57 @@
+# MotionexAI Messenger — LiveKit server configuration (local development).
+#
+# Mounted into the LiveKit container at /etc/livekit/livekit.yaml and loaded
+# with `--config /etc/livekit/livekit.yaml`. Structure matches LiveKit's official
+# config-sample.yaml.
+#
+# API key/secret are supplied at runtime via the documented `LIVEKIT_KEYS`
+# environment variable (format: "<api_key>: <api_secret>"), set in the compose
+# `environment` block. This is LiveKit's supported mechanism and keeps the secret
+# out of this file. The `keys` mapping below is only the `--dev` placeholder
+# fallback; `LIVEKIT_KEYS` overrides it when present. Credentials are always
+# server-side — the API secret is never exposed to the browser/frontend.
+#
+# NOTE: LiveKit does NOT perform ${VAR} environment interpolation inside config
+# files. Do not rely on that; use the LIVEKIT_KEYS env var instead.
+
+# Main TCP port: RoomService (HTTP/gRPC API) + WebSocket signaling + RTC endpoint.
+port: 7880
+
+# Local development: no external Redis. A single-node in-memory server is used.
+# Set an address here (e.g. redis:6379) only if running multiple LiveKit nodes.
+redis:
+  address: ""
+
+# WebRTC networking.
+rtc:
+  # WebRTC ICE over TCP fallback (used when UDP is unavailable).
+  # Cannot be behind TLS/load balancer; must be reachable on the node.
+  tcp_port: 7881
+  # UDP multiplexing: collapse all UDP media traffic into a single small port
+  # range. This is LiveKit's documented option and is the suitable choice for
+  # local development on Docker Desktop (Windows), where publishing the default
+  # 50000-60000 UDP range is impractical. When `udp_port` is set, port_range_start
+  # and port_range_end MUST NOT be set.
+  udp_port: 7882-7892
+  # Local dev: the host has no public IP. Rely on published ports + node IP.
+  # Set to true only on cloud hosts with a real external IP.
+  use_external_ip: false
+  # Docker Desktop uses a bridge network, so LiveKit's default host candidate is
+  # the container's internal IP (172.x), which a browser on the Windows host
+  # cannot route to. With use_external_ip: false and no node_ip, that unreachable
+  # address is what gets advertised. enable_loopback_candidate makes LiveKit also
+  # advertise 127.0.0.1 (UDP 7882 + TCP 7881) as an ICE host candidate. The
+  # already-published 127.0.0.1 port mappings forward it, so a browser on the
+  # same host reaches media via loopback. This is the documented, simplest
+  # reliable setup for single-machine local testing. For LAN testing across
+  # multiple computers, set node_ip to the host's LAN IP instead (see review).
+  enable_loopback_candidate: true
+
+# Development-mode placeholder key/secret (LiveKit's --dev defaults).
+# Overridden by the LIVEKIT_KEYS environment variable at runtime.
+keys:
+  devkey: secret
+
+logging:
+  level: info
+  json: false

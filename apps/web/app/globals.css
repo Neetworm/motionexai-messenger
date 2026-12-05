@@ -1,0 +1,80 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * MotionexAI Messenger — Arctic Blue (light only).
+ *
+ * Clean white and very light blue-gray surfaces with indigo/electric-blue
+ * primary accents. No dark mode is implemented. Colors are driven by CSS
+ * custom properties consumed by the Tailwind theme and shared @motionexai/ui
+ * primitives.
+ */
+
+@layer base {
+  :root {
+    /* Surfaces — white and very light blue-gray */
+    --background: 210 40% 98%;
+    --foreground: 222 47% 11.2%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11.2%;
+
+    /* Primary — indigo / electric blue */
+    --primary: 243 75% 59%;
+    --primary-foreground: 0 0% 100%;
+
+    /* Secondary / muted — light blue-gray */
+    --secondary: 214 40% 96%;
+    --secondary-foreground: 222 47% 11.2%;
+    --muted: 214 40% 96%;
+    --muted-foreground: 220 16% 47%;
+
+    /* Accent — subtle indigo tint for hover/selection */
+    --accent: 214 60% 94%;
+    --accent-foreground: 243 75% 40%;
+
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+
+    /* Borders / inputs — restrained blue-gray */
+    --border: 214 32% 91%;
+    --input: 214 32% 91%;
+    --ring: 243 75% 59%;
+
+    --radius: 0.75rem;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: 'rlig' 1, 'calt' 1;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+}
+
+@layer components {
+  /* Surface used for panels and cards */
+  .surface {
+    @apply bg-card border border-border rounded-xl;
+  }
+  /* Subtle scrollbar styling for the app shell */
+  .scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border)) transparent;
+  }
+  .scroll-thin::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .scroll-thin::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-border;
+  }
+  .scroll-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}

@@ -1,0 +1,258 @@
+# MotionexAI Messenger — Local Development Infrastructure
+#
+# Supporting services for local development. Application code (apps/web,
+# apps/api, apps/desktop, apps/worker) runs on the host via pnpm and connects
+# to these services over localhost. No application containers are defined here.
+#
+# Quick start (from this directory):
+#   Copy-Item .env.example .env
+#   docker compose up -d
+#   docker compose ps            # wait until all show "healthy"
+#
+# Optional media server:
+#   docker compose --profile livekit up -d
+#
+# Values are sourced from .env (see .env.example). All ports are bound to
+# 127.0.0.1 so services are not exposed beyond the host.
+
+name: motionexai-messenger-dev
+
+services:
+  # --------------------------------------------------------------------------
+  # PostgreSQL — application database + Keycloak database (separate DBs and
+  # credentials). The container admin is the postgres superuser used only for
+  # first-time initialization; the application connects as the non-superuser
+  # "motionexai_app" and Keycloak connects as the non-superuser "keycloak_app".
+  # --------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: motionexai-postgres
+    restart: unless-stopped
+    environment:
+      # Admin superuser (init only — never used by the application)
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-postgres_admin_dev}
+      POSTGRES_DB: ${POSTGRES_ADMIN_DB:-postgres}
+      # Credentials for the non-superuser roles created by init.sh
+      APP_DB_NAME: ${APP_DB_NAME:-motionexai}
+      APP_DB_USER: ${APP_DB_USER:-motionexai_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-motionexai_app_dev}
+      # Schema-migration-owner role (owns schema/tables; runs Prisma migrations only)
+      MIGRATOR_DB_USER: ${MIGRATOR_DB_USER:-motionexai_migrator}
+      MIGRATOR_DB_PASSWORD: ${MIGRATOR_DB_PASSWORD:-migrator_dev_pw}
+      KEYCLOAK_DB_NAME: ${KEYCLOAK_DB_NAME:-keycloak}
+      KEYCLOAK_DB_USER: ${KEYCLOAK_DB_USER:-keycloak_app}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak_app_dev}
+      # Healthcheck tuning
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      # Runs only on first-time volume initialization (creates DBs + users)
+      - ./postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - motionexai-net
+
+  # --------------------------------------------------------------------------
+  # Keycloak — OIDC identity provider. Uses its own database and credentials
+  # on the shared PostgreSQL instance. Admin UI is exposed on localhost (18080).
+  # The management interface (default port 9000) is used internally for the
+  # health check and is NOT published to the host.
+  # --------------------------------------------------------------------------
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0.0
+    container_name: motionexai-keycloak
+    restart: unless-stopped
+    command: ["start-dev"]
+    environment:
+      # Bootstrap admin (local dev only)
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin_dev}
+      # Explicit PostgreSQL vendor for Keycloak 26
+      KC_DB: postgres
+      # Database connection (separate DB + credentials from the application)
+      KC_DB_URL: jdbc:postgresql://postgres:5432/${KEYCLOAK_DB_NAME:-keycloak}
+      KC_DB_USERNAME: ${KEYCLOAK_DB_USER:-keycloak_app}
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak_app_dev}
+      # Dev mode: allow plain HTTP on localhost
+      KC_HTTP_ENABLED: true
+      # Enable health endpoints on the management interface (port 9000)
+      KC_HEALTH_ENABLED: true
+    ports:
+      # Host port 18080 avoids conflict with MiniTool ShadowMaker's AgentService
+      # (which occupies host port 8080). Container-side port stays 8080.
+      - "127.0.0.1:${KEYCLOAK_PORT:-18080}:8080"
+    volumes:
+      - keycloak_data:/opt/keycloak/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # Readiness via the management interface (port 9000). Uses bash /dev/tcp
+      # so it does not assume curl/wget exists in the Keycloak image. The
+      # management port is intentionally NOT published to the host.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\r\n\r\n' >&3 && read -r line <&3 && printf '%s' \"$$line\" | grep -q '200'"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+    networks:
+      - motionexai-net
+
+  # --------------------------------------------------------------------------
+  # Redis — caching, Socket.IO adapter, presence and job infrastructure.
+  # --------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: motionexai-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - motionexai-net
+
+  # --------------------------------------------------------------------------
+  # Silo — S3-compatible object storage (local dev). A community MinIO fork by
+  # Pigsty (the upstream minio/minio image is no longer distributable). Console
+  # on 9001. Preserves the MINIO_* env-var contract and the /data on-disk format.
+  # --------------------------------------------------------------------------
+  minio:
+    image: docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    container_name: motionexai-minio
+    restart: unless-stopped
+    # Documented Silo start command (compatible with the pinned release).
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      # Silo retains the MINIO_* environment-variable contract.
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin_dev}
+    ports:
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      # Documented Silo readiness command. The `silo` executable ships in the
+      # image. Note: per Silo docs this can return 0 before storage/IAM fully
+      # load; a bucket create/read via mcli confirms the data path (local dev).
+      test: ["CMD", "silo", "healthcheck", "ready"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    networks:
+      - motionexai-net
+
+  # --------------------------------------------------------------------------
+  # ClamAV — malware scanning for file uploads. Listens on the clamd port.
+  # First start downloads virus definitions (can take several minutes).
+  # Uses the _base image because we mount a volume at /var/lib/clamav (per the
+  # ClamAV docs, _base avoids re-downloading the preloaded signature set).
+  # --------------------------------------------------------------------------
+  clamav:
+    image: clamav/clamav:1.5.5_base-debian13-slim
+    container_name: motionexai-clamav
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${CLAMAV_PORT:-3310}:3310"
+    volumes:
+      - clamav_data:/var/lib/clamav
+    # No custom healthcheck: the image ships a built-in HEALTHCHECK
+    # (`clamdcheck.sh`, start-period 6m) that properly checks clamd readiness
+    # and accounts for the initial virus-definition download.
+    networks:
+      - motionexai-net
+
+  # --------------------------------------------------------------------------
+  # Mailpit — local transactional email capture. SMTP on 1025, UI on 8025.
+  # --------------------------------------------------------------------------
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    container_name: motionexai-mailpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8025/"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    networks:
+      - motionexai-net
+
+  # --------------------------------------------------------------------------
+  # LiveKit — optional self-hosted WebRTC media server. Started only with the
+  # "livekit" profile so core infra can run without the media server.
+  # Configured via livekit.yaml (mounted at the default config path). API
+  # key/secret come from the environment and are never exposed to the frontend.
+  # --------------------------------------------------------------------------
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    container_name: motionexai-livekit
+    restart: unless-stopped
+    profiles:
+      - livekit
+    # --dev: development mode (in-memory, no TLS, placeholder-safe defaults).
+    # --bind 0.0.0.0: listen on all container interfaces so published ports work.
+    # --config: load our mounted livekit.yaml (LiveKit's own config mechanism).
+    command: ["--dev", "--bind", "0.0.0.0", "--config", "/etc/livekit/livekit.yaml"]
+    environment:
+      # Documented, reliable way to supply the API key/secret: the LIVEKIT_KEYS
+      # env var in "<api_key>: <api_secret>" format. LiveKit does NOT expand
+      # ${VAR} inside mounted config files, so we pass them here instead.
+      # Credentials stay server-side and are never exposed to the frontend.
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-devkey}:${LIVEKIT_API_SECRET:-secret}"
+    ports:
+      # Signaling (WebSocket / RoomService HTTP API): TCP 7880.
+      - "127.0.0.1:${LIVEKIT_PORT:-7880}:7880/tcp"
+      # WebRTC ICE over TCP fallback: TCP 7881 (rtc.tcp_port).
+      - "127.0.0.1:${LIVEKIT_RTC_TCP_PORT:-7881}:7881/tcp"
+      # UDP multiplexing media range (rtc.udp_port 7882-7892). A small range is
+      # published so it is practical on Docker Desktop (Windows), where the
+      # default 50000-60000 UDP range is impractical. UDP 7882-7892 + TCP 7881
+      # together cover WebRTC TCP and UDP connectivity.
+      - "127.0.0.1:${LIVEKIT_UDP_PORT_START:-7882}-${LIVEKIT_UDP_PORT_END:-7892}:7882-7892/udp"
+    volumes:
+      - livekit_data:/var/lib/livekit
+      # LiveKit server configuration (its own config mechanism)
+      - ./livekit/livekit.yaml:/etc/livekit/livekit.yaml:ro
+    healthcheck:
+      # LiveKit exposes no HTTP health endpoint on its protocol port. This only
+      # confirms the signaling port (7880) is listening — it does NOT verify
+      # audio/video media readiness. Media verification is pending.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/7880 || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - motionexai-net
+
+volumes:
+  pg_data:
+  keycloak_data:
+  redis_data:
+  minio_data:
+  clamav_data:
+  livekit_data:
+
+networks:
+  motionexai-net:
+    driver: bridge

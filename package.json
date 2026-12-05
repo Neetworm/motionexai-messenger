@@ -1,0 +1,101 @@
+{
+  "name": "motionexai-messenger",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MotionexAI Messenger — multi-tenant enterprise communication and collaboration SaaS (monorepo foundation)",
+  "packageManager": "pnpm@9.15.4",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev:web": "pnpm --filter @motionexai/web dev",
+    "dev:api": "pnpm --filter @motionexai/api dev",
+    "dev:desktop": "pnpm --filter @motionexai/desktop dev",
+    "dev:worker": "pnpm --filter @motionexai/worker dev",
+    "build": "pnpm -r --filter \"./packages/*\" build && pnpm -r --filter \"./apps/*\" build",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "typecheck": "pnpm -r --filter \"./packages/*\" build && pnpm -r typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check-env": "node scripts/check-env.mjs",
+    "clean": "pnpm -r exec rimraf dist .next coverage"
+  },
+  "eslintConfig": {
+    "root": true,
+    "env": {
+      "node": true,
+      "es2022": true
+    },
+    "parser": "@typescript-eslint/parser",
+    "parserOptions": {
+      "ecmaVersion": 2022,
+      "sourceType": "module",
+      "ecmaFeatures": {
+        "jsx": true
+      }
+    },
+    "plugins": [
+      "@typescript-eslint",
+      "react",
+      "react-hooks"
+    ],
+    "extends": [
+      "eslint:recommended",
+      "plugin:@typescript-eslint/recommended",
+      "plugin:react/recommended",
+      "plugin:react-hooks/recommended",
+      "prettier"
+    ],
+    "settings": {
+      "react": {
+        "version": "detect"
+      }
+    },
+    "rules": {
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        {
+          "argsIgnorePattern": "^_",
+          "varsIgnorePattern": "^_"
+        }
+      ],
+      "@typescript-eslint/no-explicit-any": "warn",
+      "@typescript-eslint/no-empty-object-type": "off",
+      "react/react-in-jsx-scope": "off",
+      "react/prop-types": "off",
+      "no-constant-condition": [
+        "error",
+        {
+          "checkLoops": false
+        }
+      ]
+    },
+    "ignorePatterns": [
+      "**/dist",
+      "**/build",
+      "**/out",
+      "**/.next",
+      "**/coverage",
+      "node_modules",
+      "**/*.tsbuildinfo",
+      "**/next-env.d.ts",
+      "**/*.config.js",
+      "**/*.config.cjs",
+      "**/*.config.mjs"
+    ]
+  },
+  "devDependencies": {
+    "@types/node": "20.17.10",
+    "@typescript-eslint/eslint-plugin": "7.18.0",
+    "@typescript-eslint/parser": "7.18.0",
+    "eslint": "8.57.1",
+    "eslint-config-prettier": "9.1.0",
+    "eslint-plugin-react": "7.37.2",
+    "eslint-plugin-react-hooks": "5.1.0",
+    "prettier": "3.4.2",
+    "rimraf": "6.0.1",
+    "typescript": "5.6.3",
+    "vitest": "2.1.8"
+  }
+}

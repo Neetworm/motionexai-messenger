@@ -1,0 +1,123 @@
+// MotionexAI Messenger — Prisma schema (M2: database foundation).
+//
+// Foundational multi-tenant schema. Only the tenant foundation is modeled
+// here: the global identity (User) is deliberately separate from tenant
+// membership (Membership). A user exists globally once; membership is the
+// single gate that grants a user access to a specific tenant (Organization).
+//
+// Tenancy rules (ARCHITECTURE.md §D):
+//   - Every tenant-owned table carries a non-null `tenantId`.
+//   - `Membership` is the tenant-owned table and is protected by Row Level
+//     Security (see the migration SQL, not expressible in the Prisma schema).
+//   - Tenant-scoped roles live on the membership, NOT on the global user.
+//   - `Organization` and `User` are global tables (no RLS).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Two datasource URLs separate the runtime and migration connections:
+//   - url       (DATABASE_URL)         — Prisma Client runtime. The API connects
+//     as the non-superuser "motionexai_app" role (no BYPASSRLS, no table
+//     ownership), so Row Level Security enforces tenant isolation.
+//   - directUrl  (DATABASE_MIGRATION_URL) — Prisma CLI migration commands
+//     (migrate deploy / migrate dev / db push). The CLI connects as the
+//     schema-migration-owner "motionexai_migrator" role, which owns the schema
+//     and tables. NEVER used by the runtime PrismaService.
+// `directUrl` is supported by Prisma 6.x (it was removed in Prisma 7).
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  directUrl  = env("DATABASE_MIGRATION_URL")
+}
+
+/// A tenant / workspace. Global table (not row-level secured).
+/// Owned by the schema-migration-owner role. The runtime role is granted
+/// SELECT and INSERT: SELECT for membership resolution and platform listings,
+/// INSERT so the application can register new tenants at workspace creation.
+model Organization {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @db.VarChar(200)
+  slug      String   @unique @db.VarChar(200)
+  status    String   @default("active") @db.VarChar(32)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  memberships Membership[]
+
+  @@map("organizations")
+}
+
+/// Global identity. A user exists once, independent of any tenant.
+/// Identity is backed by Keycloak (OIDC `sub`); this row is the local mirror.
+/// Global table (not row-level secured). The runtime role gets SELECT/INSERT.
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  keycloakSub  String   @unique @map("keycloak_sub") @db.VarChar(255)
+  email        String?  @db.VarChar(320)
+  displayName  String   @map("display_name") @db.VarChar(200)
+  status       String   @default("active") @db.VarChar(32)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  memberships Membership[]
+  sessions    Session[]
+
+  @@map("users")
+}
+
+/// An API-issued authentication session (M3).
+///
+/// GLOBAL table (not row-level secured). A session is a user's authenticated
+/// device/session record; it exists before and independent of any tenant
+/// context (Flow 1: "device/session record created before any tenant access").
+/// It carries the currently-selected tenant (`currentTenantId`) so the tenant
+/// guard can re-verify membership on every request without trusting the client.
+///
+/// Revocation is authoritative in this table: setting `revokedAt` invalidates
+/// the session immediately, independent of Keycloak token expiry (ADR-004).
+/// The runtime role gets SELECT/INSERT/UPDATE (no DELETE — lifecycle is
+/// platform-level); the schema-migration-owner owns the table.
+model Session {
+  id              String    @id @default(uuid()) @db.Uuid
+  userId          String    @map("user_id") @db.Uuid
+  keycloakSub     String    @map("keycloak_sub") @db.VarChar(255)
+  currentTenantId String?   @map("current_tenant_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId], name: "ix_session_user_id")
+  @@index([expiresAt], name: "ix_session_expires_at")
+  @@map("sessions")
+}
+
+/// Tenant membership — the single gate granting a user access to a tenant.
+///
+/// TENANT-OWNED TABLE: protected by Row Level Security (ENABLE + FORCE).
+/// The isolation policy is `tenant_id = current_setting('app.tenant_id', true)`.
+/// The runtime role must never own this table and has no BYPASSRLS, so it
+/// cannot read, insert, update or delete rows outside the active tenant context.
+///
+/// `role` is the TENANT-SCOPED role (e.g. owner/admin/member). It is a property
+/// of the membership, never of the global User.
+model Membership {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  role      String   @default("member") @db.VarChar(64)
+  status    String   @default("active") @db.VarChar(32)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant   Organization @relation(fields: [tenantId], references: [id])
+  user     User         @relation(fields: [userId], references: [id])
+
+  /// A user may hold at most one membership per tenant.
+  @@unique([tenantId, userId], name: "uq_membership_tenant_user")
+  @@index([userId], name: "ix_membership_user_id")
+  @@index([tenantId, status], name: "ix_membership_tenant_status")
+  @@map("memberships")
+}
