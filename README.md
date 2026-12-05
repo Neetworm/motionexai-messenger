@@ -2,141 +2,320 @@
 
 # MotionexAI Messenger
 
-### A workspace-first communication experience
+### Enterprise Communication & Collaboration SaaS
 
-**Arctic Blue · Light UI · Next.js · React · TypeScript**
+**An organization-controlled communication platform combining the immediacy of modern messaging with the structure and governance of enterprise workspaces.**
 
-[Overview](#overview) · [Pilot capabilities](#pilot-capabilities) · [Architecture](#technical-foundation) · [Run locally](#run-locally) · [Roadmap](#next-steps)
+[Product Vision](#-product-vision) · [Architecture](#-architecture) · [Current Status](#-implementation-status) · [Roadmap](#-roadmap) · [Getting Started](#-getting-started)
+
+![Status](https://img.shields.io/badge/status-internal%20pilot%20foundation-blue)
+![Frontend](https://img.shields.io/badge/frontend-Next.js%20%2B%20React-111827)
+![Backend](https://img.shields.io/badge/backend-NestJS-EA2845)
+![Database](https://img.shields.io/badge/database-PostgreSQL%20%2B%20Prisma-336791)
+![Identity](https://img.shields.io/badge/identity-Keycloak%20%2F%20OIDC-4D4D4D)
+![License](https://img.shields.io/badge/license-proprietary-lightgrey)
 
 </div>
 
 ---
 
-> **Project status:** Frontend pilot / scaffold. The repository contains an implemented authentication and workspace foundation plus a frontend demonstration layer for core navigation and collaboration surfaces. Some demo interactions are browser-local and are not backed by messaging, realtime, meeting or notification services.
+## ✨ Product Vision
 
-## Overview
+MotionexAI Messenger is an original, multi-tenant enterprise communication and collaboration product. The supervisor's master specification defines the long-term product as an organization-controlled platform that brings together:
 
-MotionexAI Messenger is an organization-oriented communication workspace designed around a clean, familiar messaging experience. The pilot focuses on establishing the application shell, visual language, identity/workspace entry points, and the navigation paths that make the product usable as one coherent application.
+- **Instant communication:** direct and group conversations, channel-based discussions, threaded replies and reliable message delivery.
+- **Structured workspaces:** organizations, departments, teams, memberships and workspace-specific collaboration.
+- **Enterprise identity and access:** one global identity with separate organization memberships, scoped roles and policy-enforced access.
+- **Operational governance:** auditability, device and session controls, retention policies and controlled administrative access.
+- **Extensible collaboration:** meetings, notifications, files, search, integrations and workflow automation as the product matures.
 
-The interface uses the **Arctic Blue** light theme: white surfaces, pale blue-gray backgrounds, indigo/electric-blue accents, restrained borders, rounded cards, and Inter typography.
+The guiding product principle is to own the application, data model, user experience and security boundaries. The project is being developed as an original product—not as a fork or rebrand of an existing messenger.
 
-## Pilot capabilities
+> **Important:** The master specification describes the intended complete product. It is not a claim that every listed capability is already implemented. This README separates verified engineering foundations, the current demonstration surface and planned product milestones.
 
-### Foundation
+## 🖼️ Product Preview
 
-- Next.js App Router frontend using React and TypeScript.
-- Shared UI primitives in `@motionexai/ui` (including buttons, cards, inputs, avatars, badges, skeletons, labels and spinner).
-- Arctic Blue light-only design tokens and responsive layout foundation.
-- Keycloak OIDC Authorization Code + PKCE authentication flow in the live-auth path.
-- API session exchange, token refresh support and logout integration in the authentication foundation.
-- Workspace onboarding foundation: list/create/select/switch flows using the defined M3/M4 API contracts.
+Add current application screenshots in `docs/images/`. The placeholders below are intentionally retained so the repository can be updated with real captures.
 
-### Frontend workspace experience
-
-- Workspace shell with left navigation, top navigation and content area.
-- Home dashboard with entry points to messages, directory, meetings, notifications, desktop information and settings.
-- Channel navigation and conversation view.
-- Local demo message composition and conversation history for demonstration.
-- Directory/presence preview.
-- In-app notification list with local read/unread and dismiss interactions.
-- Settings surface for local demo preferences.
-- Desktop capability information surface with browser notification test where supported.
-- Back and Home navigation affordances, responsive navigation and profile/sign-out entry points where connected in the active shell.
-
-**Demo-only behavior:** local messages, notification state, demo channels/preferences and sample directory data may be stored in browser state/local storage. They do not imply server persistence, multi-user delivery or production authorization.
-
-## Screenshots
-
-Replace the placeholders below with current screenshots from the running application.
-
-| Home dashboard | Conversation |
+| Workspace home | Conversation experience |
 |---|---|
-| `<!-- TODO: add screenshots/home.png -->` | `<!-- TODO: add screenshots/conversation.png -->` |
+| <!-- Replace with: ![Workspace home](docs/images/home-dashboard.png) --> | <!-- Replace with: ![Conversation view](docs/images/conversation-view.png) --> |
+| **Notifications** | **Settings / desktop experience** |
+| <!-- Replace with: ![Notifications](docs/images/notifications.png) --> | <!-- Replace with: ![Settings and desktop experience](docs/images/settings-desktop.png) --> |
 
-| Notifications | Settings |
+To display a screenshot, replace its placeholder comment with a Markdown image, for example:
+
+```md
+![MotionexAI workspace home](docs/images/home-dashboard.png)
+```
+
+## 🎯 Product Goals
+
+The complete product is intended to provide:
+
+1. A secure workspace model where organizations are isolated from one another.
+2. A single identity that can participate in multiple organizations through distinct memberships.
+3. Permission checks on the server for every protected operation—never relying on hidden UI controls as security.
+4. Durable, ordered messaging with safe retries, real-time event delivery and reconnect synchronization.
+5. Collaboration experiences for teams, channels, directory, meetings and notifications.
+6. Enterprise-grade operational controls, audit trails and privacy-aware administration.
+7. A modular architecture that can evolve without prematurely splitting into microservices.
+
+## 🧱 Architecture
+
+The approved technical direction is a TypeScript monorepo with a modular backend and clearly separated application responsibilities.
+
+```mermaid
+flowchart TB
+    U[Web user]
+    W[Next.js Web Application]
+    ID[Keycloak / OIDC]
+    API[NestJS Modular API]
+    DB[(PostgreSQL + Prisma + RLS)]
+    REDIS[(Redis)]
+    JOB[Background Worker]
+    OBJ[(S3-compatible Object Storage)]
+    LK[LiveKit - planned meeting media]
+
+    U --> W
+    W <--> ID
+    W -->|REST /v1| API
+    W <-->|Socket.IO - planned product delivery| API
+    API --> DB
+    API --> REDIS
+    API --> JOB
+    JOB --> DB
+    API -. future file workflows .-> OBJ
+    API -. future meeting token lifecycle .-> LK
+```
+
+### Technology Stack
+
+| Area | Technology |
 |---|---|
-| `<!-- TODO: add screenshots/notifications.png -->` | `<!-- TODO: add screenshots/settings.png -->` |
+| Web application | Next.js, React, TypeScript |
+| UI and styling | Tailwind CSS, shadcn/ui, shared `@motionexai/ui` package |
+| Backend | NestJS, TypeScript, REST API under `/v1` |
+| Database | PostgreSQL, Prisma ORM |
+| Tenant isolation | PostgreSQL Row-Level Security (RLS) |
+| Identity | Keycloak, OpenID Connect (OIDC) |
+| Realtime foundation | Socket.IO client/server packages and contracts; product messaging delivery is a later milestone |
+| Cache / jobs | Redis and BullMQ-oriented infrastructure plan |
+| Object storage | S3-compatible storage (MinIO in local infrastructure plan) |
+| Desktop | Electron application workspace |
+| Meetings | LiveKit / WebRTC integration planned for the meetings pilot |
+| Monorepo | pnpm workspaces |
+| Testing | Vitest, TypeScript checks, ESLint and build verification |
+| Source control | Git and GitHub |
 
-| Desktop information | Directory / Meetings |
+### Repository Layout
+
+```text
+motionexai-messenger/
+├── apps/
+│   ├── web/          # Next.js web client
+│   ├── api/          # NestJS API
+│   ├── desktop/      # Electron desktop shell
+│   └── worker/       # Background worker foundation
+├── packages/
+│   ├── contracts/
+│   ├── config/
+│   ├── ui/
+│   ├── auth-client/
+│   ├── api-client/
+│   ├── realtime-client/
+│   └── meeting-client/
+├── infra/
+│   └── docker/       # Local infrastructure definitions
+├── docs/             # Architecture, decisions, roadmap and verification
+├── scripts/
+├── package.json
+└── pnpm-workspace.yaml
+```
+
+## 🔐 Core Engineering Principles
+
+### Multi-tenancy and data isolation
+
+- A user has one global identity and may have separate memberships in multiple organizations.
+- Tenant context must be derived from a verified membership, not trusted from arbitrary client input.
+- Tenant-owned database records carry tenant context and use composite relationships where required.
+- PostgreSQL RLS is enabled and forced for the protected membership table.
+- The runtime database role is non-superuser, does not own protected tables and does not have `BYPASSRLS`.
+- Tenant context is applied transactionally for database operations.
+
+### Authentication and authorization
+
+- OIDC Authorization Code flow with PKCE is the selected browser authentication approach.
+- The API validates identity and issues/validates application session context.
+- A membership-based tenant guard establishes whether the authenticated identity belongs to the requested organization.
+- Authentication is not equivalent to full authorization: the RBAC engine, policy enforcement and detailed permission matrix are separate planned work.
+
+### Reliable messaging (target design)
+
+The master scope calls for idempotent message creation, per-conversation sequence ordering, transactional outbox events, worker-based delivery, event deduplication and cursor-based reconnect synchronization. These are product requirements for the messaging milestone; they should not be inferred from a local UI preview.
+
+## ✅ Implementation Status
+
+This section intentionally distinguishes verified foundations from visual or planned product capabilities.
+
+### Verified engineering foundations
+
+| Area | Current evidence |
 |---|---|
-| `<!-- TODO: add screenshots/desktop.png -->` | `<!-- TODO: add screenshots/directory-meetings.png -->` |
+| Monorepo and workspace setup | pnpm monorepo with four application workspaces and seven shared packages |
+| Shared packages | Contracts, configuration, UI, auth, API, realtime and meeting client foundations |
+| Database foundation (M2) | Prisma schema and database service; organization, user and membership foundation |
+| Tenant isolation (M2) | PostgreSQL RLS enabled/forced for memberships and runtime-role isolation tests |
+| Authentication foundation (M3) | Keycloak/OIDC token validation, session handling and membership-based tenant guard |
+| Automated verification | M3 verification report records 64 passing tests on PostgreSQL 17, including 8 RLS tests and 28 M3 auth/tenant-guard tests |
+| Build quality | Test report records successful package/application builds, monorepo typecheck and lint |
+| API / worker smoke checks | Health endpoint and worker startup/heartbeat smoke checks recorded in the test report |
 
-## Technical foundation
+**Verification note:** The test counts above refer to the recorded M3 verification environment. The test report distinguishes PostgreSQL 16 owner-side M2 verification from PostgreSQL 17 M2/M3 verification. It also notes that Docker Compose service startup was not verified in the authoring environment and that the Electron GUI was not launched headlessly.
 
-- **Frontend:** Next.js 14, React 18, TypeScript, Tailwind CSS.
-- **UI:** shared `@motionexai/ui` package and Lucide icons.
-- **Identity:** Keycloak / OpenID Connect (Authorization Code + PKCE).
-- **API contract:** NestJS REST API under `/v1`.
-- **Data platform direction:** PostgreSQL, Prisma and tenant-scoped access controls.
-- **Realtime direction:** Socket.IO client/server boundary.
-- **Meetings direction:** LiveKit integration boundary.
-- **Desktop direction:** Electron shell.
+### Current frontend demonstration
 
-The repository architecture is intended to remain a modular monolith at the backend boundary, with explicit module ownership and contracts.
+The current web preview uses the established light, Arctic Blue visual direction and demonstrates the workspace shell and navigation patterns, including:
 
-## Run locally
+- Workspace home/dashboard layout.
+- Navigation between Home, Messages, Directory, Meetings, Notifications, Desktop and Settings surfaces.
+- Channel navigation and conversation presentation.
+- Notification-center interaction and read-state controls.
+- Settings/preferences presentation.
+- Desktop-experience status surface.
+- Responsive shell and local demonstration interactions where implemented.
 
-From the repository root:
+Some preview interactions use browser-local demonstration state or sample content. They are not evidence of server persistence, live multi-user messaging, real meeting media, native Electron integration or production notification delivery. Authentication may be bypassed in local demo mode; this is for local presentation only and must not be treated as a production security configuration.
 
-```powershell
+## 🗺️ Roadmap
+
+The supervisor's Master Development Scope remains the source of truth for the complete product. The approved MVP roadmap phases delivery into milestones; deferred work is re-phased, not deleted.
+
+| Milestone | Focus | Status |
+|---|---|---|
+| M0 | Architecture blueprint, decisions, threat model and traceability | Complete |
+| M1 | Monorepo, tooling, environment validation and infrastructure scaffolding | Complete |
+| M2 | PostgreSQL / Prisma foundation, roles, RLS and tenant-isolation tests | Complete and approved |
+| M3 | Keycloak/OIDC authentication and membership-based tenant guard | Implemented and verified |
+| M4 | Workspace registration, idempotent provisioning and workspace switcher | Next |
+| M5 | RBAC engine, permission matrix, guards and audit foundation | Planned |
+| M6 | Members, invitations, departments, teams and safe background-job/outbox design | Planned |
+| M7 | Conversations and durable messaging: sequencing, idempotency, outbox, Socket.IO and sync | Planned |
+| M8 | Web messaging client integrated with the messaging backend | Planned |
+| M9 | Meetings and calls pilot, including LiveKit lifecycle and meeting chat | Planned |
+
+### Later product capabilities
+
+The master specification also defines additional capabilities that are not part of the current verified implementation. They remain future scope and will be scheduled after the core pilot according to the roadmap and requirements traceability:
+
+- Advanced conditional access, device posture and session policy management.
+- Full notification delivery and escalation across browser, desktop and external providers.
+- File upload, scanning, versioning and secure sharing.
+- Unified search across authorized messages, people, channels and files.
+- Full organization directory, guest collaboration and channel administration.
+- External integrations, developer apps, bots and workflow automation.
+- Tasks, AI assistance, analytics and reporting.
+- Subscription/billing operations, compliance exports, retention and legal hold.
+- Production-grade native desktop features and mobile applications.
+
+## 🚀 Getting Started
+
+### Prerequisites
+
+- Node.js version compatible with the repository configuration.
+- pnpm (the repository's package manager).
+- Git.
+- Docker Desktop for local infrastructure services when needed.
+
+### Install dependencies
+
+```bash
+git clone https://github.com/Neetworm/motionexai-messenger.git
+cd motionexai-messenger
 pnpm install
+```
+
+### Configure environment
+
+Use the repository's environment example files and documentation as the source of truth. Create local environment files for the web and API applications as required.
+
+**Do not commit `.env` files, client secrets, signing keys, database passwords or real credentials.**
+
+### Start local infrastructure
+
+From the repository root, inspect the Compose configuration and required environment variables first:
+
+```bash
+docker compose -f infra/docker/docker-compose.yml config
+```
+
+If the local environment is configured and ready:
+
+```bash
+docker compose -f infra/docker/docker-compose.yml up -d
+```
+
+Check service status:
+
+```bash
+docker compose -f infra/docker/docker-compose.yml ps
+```
+
+### Run the web application
+
+```bash
 pnpm --filter @motionexai/web dev
 ```
 
-Open `http://localhost:3000`.
+Open [http://localhost:3000](http://localhost:3000).
 
-For the temporary browser demo bypass, add this to `apps/web/.env.local`:
+### Useful verification commands
 
-```dotenv
-NEXT_PUBLIC_DEMO_MODE=true
-```
-
-Restart the web dev server after changing environment variables.
-
-> Keep demo mode local. Do not deploy a frontend auth bypass to a public environment. Remove the flag to return to the normal authentication router.
-
-## Verification
-
-Run the checks supported by the repository scripts:
-
-```powershell
-pnpm typecheck
-pnpm lint
-pnpm build
+```bash
 pnpm test
+pnpm lint
+pnpm typecheck
+pnpm build
 ```
 
-If a command fails, record the exact failing package/test and do not describe the overall repository as passing. Database-backed tests may require a configured test database.
+Run the commands from the repository root. Some database-backed tests require a reachable PostgreSQL instance and a correctly configured `DATABASE_URL`; without it, those tests may be skipped. Check `docs/TEST_REPORT.md` for the exact verification conditions.
 
-## Current pilot boundary
+## 📚 Project Documentation
 
-The pilot is **not** claiming production-ready messaging or collaboration infrastructure. The following are not part of the current demonstrable implementation unless separately integrated and verified:
+The repository's `docs/` directory is the authoritative engineering record. Start with:
 
-- Server-persisted messages and multi-user message delivery.
-- Socket.IO realtime presence, typing, read receipts and cross-client synchronization.
-- Production channel/DM membership management and permission enforcement.
-- File upload, object storage, malware scanning, download authorization and retention.
-- LiveKit-backed audio/video meetings, meeting recording and meeting chat.
-- Push delivery through service workers/Web Push and OS-level notification delivery.
-- Native Electron system tray, deep links and desktop capture-source picker.
-- Organization administration, billing, audit/reporting, compliance retention and mobile clients.
+- `docs/ARCHITECTURE.md` — application boundaries, backend modules, data flows and tenancy design.
+- `docs/DECISIONS.md` — approved architecture decision records.
+- `docs/MVP_ROADMAP.md` — phased MVP and post-MVP scope.
+- `docs/REQUIREMENTS_TRACEABILITY.md` — master requirements mapped to milestones and acceptance tests.
+- `docs/PROJECT_STATE.md` — current implementation state and known gaps.
+- `docs/TEST_REPORT.md` — executed verification and test evidence.
+- `docs/SECURITY.md` — threat model and security controls.
+- `docs/ACTIVITY_LOG.md` — chronological engineering activity.
+- `docs/FILE_MANIFEST.md` — documentation and artifact inventory.
 
-These remain future integration work, not implied features of the browser demo.
+## 🤝 Development and Contribution
 
-## Next steps
+This is a product-engineering repository. Changes should preserve the approved architecture and be traceable to a requirement or milestone.
 
-1. Stabilize navigation and interaction behavior: every visible control must navigate, perform an action, or show an explicit unavailable-state explanation.
-2. Connect channel and conversation views to the approved API contracts.
-3. Implement message persistence, pagination and authorization.
-4. Add Socket.IO delivery and presence after the message API is stable.
-5. Connect directory and membership data to tenant-scoped endpoints.
-6. Integrate LiveKit meeting lifecycle and participant tokens.
-7. Add notification persistence and delivery channels.
-8. Complete Electron-native capabilities and end-to-end testing.
+1. Read the relevant architecture and decision records before changing boundaries or technologies.
+2. Keep tenant authorization on the server; never rely on client-side visibility.
+3. Add or update tests for behavior and security boundaries.
+4. Update project state, traceability and test evidence when a milestone changes.
+5. Do not mark a feature complete based only on a screen or placeholder interaction.
 
-## Repository conventions
+For material architecture changes, record a decision and obtain product-owner approval before implementation.
 
-- Keep secrets out of Git; use `.env.example` for documented variable names only.
-- Keep local `.env`, credentials, tokens, build output and dependency folders out of commits.
-- Preserve the Arctic Blue light theme unless a deliberate design decision changes it.
-- Treat UI-only demo state as temporary scaffolding, not a backend contract.
+## 📌 Project Status and Disclaimer
+
+MotionexAI Messenger is under active development. The Master Development Scope describes the intended complete enterprise product. The current repository has verified monorepo, database-isolation and authentication foundations, alongside a frontend demonstration surface. Full end-to-end messaging, meetings, notifications and the other product capabilities must be implemented and verified in their respective milestones before being represented as production-ready.
+
+---
+
+<div align="center">
+
+**MotionexAI Messenger**  
+*One workspace. Better teamwork.*
+
+</div>
