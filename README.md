@@ -35,19 +35,19 @@ The guiding product principle is to own the application, data model, user experi
 
 ## 🖼️ Product Preview
 
-Add current application screenshots in `docs/images/`. The placeholders below are intentionally retained so the repository can be updated with real captures.
+The following screenshots show the current application interface.
 
-| Workspace home | Conversation experience |
+| Workspace / Screen 1 | Screen 2 |
 |---|---|
-| <!-- Replace with: ![Workspace home](docs/images/home-dashboard.png) --> | <!-- Replace with: ![Conversation view](docs/images/conversation-view.png) --> |
-| **Notifications** | **Settings / desktop experience** |
-| <!-- Replace with: ![Notifications](docs/images/notifications.png) --> | <!-- Replace with: ![Settings and desktop experience](docs/images/settings-desktop.png) --> |
+| ![MotionexAI screenshot 1](docs/image/1.png) | ![MotionexAI screenshot 2](docs/image/2.png) |
+| **Screen 3** | **Screen 4** |
+| ![MotionexAI screenshot 3](docs/image/3.png) | ![MotionexAI screenshot 4](docs/image/4.png) |
+| **Screen 5** | **Screen 6** |
+| ![MotionexAI screenshot 5](docs/image/5.png) | ![MotionexAI screenshot 6](docs/image/6.png) |
 
-To display a screenshot, replace its placeholder comment with a Markdown image, for example:
+**Additional application view**
 
-```md
-![MotionexAI workspace home](docs/images/home-dashboard.png)
-```
+![MotionexAI screenshot 7](docs/image/7.png)
 
 ## 🎯 Product Goals
 
@@ -64,6 +64,8 @@ The complete product is intended to provide:
 ## 🧱 Architecture
 
 The approved technical direction is a TypeScript monorepo with a modular backend and clearly separated application responsibilities.
+
+### High-level system architecture
 
 ```mermaid
 flowchart TB
@@ -87,6 +89,95 @@ flowchart TB
     JOB --> DB
     API -. future file workflows .-> OBJ
     API -. future meeting token lifecycle .-> LK
+```
+
+### Authentication and request flow
+
+The diagram below illustrates the intended request boundary. Identity validation and tenant membership checks are separate responsibilities; a successful login alone does not grant access to every organization.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User
+    participant Web as Next.js Web App
+    participant Identity as Keycloak / OIDC
+    participant API as NestJS API
+    participant Guard as Membership Tenant Guard
+    participant DB as PostgreSQL + RLS
+
+    User->>Web: Open protected application
+    Web->>Identity: OIDC Authorization Code + PKCE
+    Identity-->>Web: Authentication response / tokens
+    Web->>API: Request with authenticated context
+    API->>Guard: Validate identity and requested tenant
+    Guard->>DB: Verify organization membership
+    DB-->>Guard: Membership result
+    alt Membership is valid
+        Guard-->>API: Establish verified tenant context
+        API->>DB: Execute tenant-scoped operation
+        DB-->>API: Authorized result
+        API-->>Web: Response
+        Web-->>User: Render permitted data
+    else Membership is invalid
+        Guard-->>API: Reject tenant access
+        API-->>Web: Unauthorized / forbidden response
+        Web-->>User: Show access error
+    end
+```
+
+### Multi-tenant data isolation flow
+
+A user's global identity can be associated with multiple organizations through distinct memberships. Tenant context must be established from a verified membership and applied to protected database operations.
+
+```mermaid
+flowchart TD
+    USER[Global user identity]
+    ORG_A[Organization A]
+    ORG_B[Organization B]
+    MEM_A[Membership A]
+    MEM_B[Membership B]
+    GUARD[API membership validation]
+    TX[Transaction with verified tenant context]
+    RLS[PostgreSQL Row-Level Security]
+    DATA_A[(Organization A data)]
+    DATA_B[(Organization B data)]
+
+    USER --> MEM_A
+    USER --> MEM_B
+    MEM_A --> ORG_A
+    MEM_B --> ORG_B
+    MEM_A --> GUARD
+    MEM_B --> GUARD
+    GUARD --> TX
+    TX --> RLS
+    RLS --> DATA_A
+    RLS --> DATA_B
+```
+
+### Reliable messaging flow (target design)
+
+The master scope calls for idempotent message creation, per-conversation sequence ordering, transactional outbox events, worker-based delivery, event deduplication and cursor-based reconnect synchronization. The following is the target product flow for the messaging milestone, not a claim that end-to-end messaging is already implemented.
+
+```mermaid
+flowchart LR
+    CLIENT[Web client]
+    API[NestJS messaging API]
+    DB[(PostgreSQL)]
+    OUTBOX[(Transactional outbox)]
+    WORKER[Background worker]
+    REALTIME[Realtime gateway / Socket.IO]
+    RECIPIENT[Recipient clients]
+    CURSOR[Reconnect cursor / sync]
+
+    CLIENT -->|Send with idempotency key| API
+    API -->|Validate and sequence| DB
+    API -->|Persist message + outbox atomically| OUTBOX
+    DB --- OUTBOX
+    OUTBOX --> WORKER
+    WORKER -->|Publish event| REALTIME
+    REALTIME -->|Deliver event| RECIPIENT
+    RECIPIENT -->|Acknowledge / retain cursor| CURSOR
+    CURSOR -->|Reconnect synchronization| API
 ```
 
 ### Technology Stack
@@ -128,9 +219,47 @@ motionexai-messenger/
 ├── infra/
 │   └── docker/       # Local infrastructure definitions
 ├── docs/             # Architecture, decisions, roadmap and verification
+│   └── image/        # README product screenshots
 ├── scripts/
 ├── package.json
 └── pnpm-workspace.yaml
+```
+
+### Application and package relationship
+
+The repository is organized as a monorepo. The diagram shows the high-level responsibilities and shared package relationships; it does not imply that every planned integration is already active.
+
+```mermaid
+flowchart TB
+    subgraph Applications
+        WEB[apps/web<br/>Next.js client]
+        API[apps/api<br/>NestJS API]
+        WORKER[apps/worker<br/>Background jobs]
+        DESKTOP[apps/desktop<br/>Electron shell]
+    end
+
+    subgraph SharedPackages
+        CONTRACTS[packages/contracts]
+        CONFIG[packages/config]
+        UI[packages/ui]
+        AUTH[packages/auth-client]
+        APICLIENT[packages/api-client]
+        REALTIME[packages/realtime-client]
+        MEETING[packages/meeting-client]
+    end
+
+    WEB --> UI
+    WEB --> AUTH
+    WEB --> APICLIENT
+    WEB --> REALTIME
+    WEB -. planned integration .-> MEETING
+    API --> CONTRACTS
+    API --> CONFIG
+    WORKER --> CONTRACTS
+    WORKER --> CONFIG
+    DESKTOP --> UI
+    DESKTOP --> AUTH
+    DESKTOP --> APICLIENT
 ```
 
 ## 🔐 Core Engineering Principles
@@ -191,6 +320,27 @@ Some preview interactions use browser-local demonstration state or sample conten
 ## 🗺️ Roadmap
 
 The supervisor's Master Development Scope remains the source of truth for the complete product. The approved MVP roadmap phases delivery into milestones; deferred work is re-phased, not deleted.
+
+### Milestone progression
+
+```mermaid
+flowchart LR
+    M0[M0<br/>Architecture] --> M1[M1<br/>Monorepo]
+    M1 --> M2[M2<br/>Database + RLS]
+    M2 --> M3[M3<br/>OIDC + Tenant Guard]
+    M3 --> M4[M4<br/>Workspace Provisioning]
+    M4 --> M5[M5<br/>RBAC + Audit]
+    M5 --> M6[M6<br/>Members + Teams]
+    M6 --> M7[M7<br/>Durable Messaging]
+    M7 --> M8[M8<br/>Web Messaging]
+    M8 --> M9[M9<br/>Meetings Pilot]
+
+    style M0 fill:#dbeafe,stroke:#2563eb,color:#111827
+    style M1 fill:#dbeafe,stroke:#2563eb,color:#111827
+    style M2 fill:#dbeafe,stroke:#2563eb,color:#111827
+    style M3 fill:#dbeafe,stroke:#2563eb,color:#111827
+    style M4 fill:#fef3c7,stroke:#d97706,color:#111827
+```
 
 | Milestone | Focus | Status |
 |---|---|---|
