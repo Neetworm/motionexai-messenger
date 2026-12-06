@@ -5,6 +5,9 @@ import { DatabaseModule } from './database/database.module';
 import { HealthModule } from './health/health.module';
 import { LoggerModule } from './common/logger/logger.module';
 import { AuthModule } from './auth/auth.module';
+import { FilesModule } from './files/files.module';
+import { SearchModule } from './search/search.module';
+import { MeetingsModule } from './meetings/meetings.module';
 
 /**
  * Root application module.
@@ -20,6 +23,9 @@ import { AuthModule } from './auth/auth.module';
     DatabaseModule,
     HealthModule,
     AuthModule,
+    FilesModule,
+    SearchModule,
+    MeetingsModule,
   ],
 })
 export class AppModule {}

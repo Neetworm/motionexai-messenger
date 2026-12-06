@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { createServer, type Server as HttpServer } from 'node:http';
 import { PrismaClient, type Prisma } from '@prisma/client';
 import { assertIsolatedTestDatabase, canRunDatabaseTests } from '../../database/test-database';
@@ -128,6 +129,7 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
       void guard.canActivate(context).then(async () => {
         const url = new URL(request.url ?? '/', 'http://localhost');
         if (request.method === 'GET' && url.pathname === '/v1/messaging/conversations') return controller.list(request);
+        if (request.method === 'POST' && url.pathname === '/v1/messaging/mark-all-read') return controller.markAllRead(request);
         if (request.method === 'GET' && url.pathname === '/v1/messaging/unread-counts') return controller.unread(request);
         const detail = /^\/v1\/messaging\/conversations\/([^/]+)$/.exec(url.pathname);
         if (request.method === 'GET' && detail) return controller.get(request, detail[1]!);
@@ -211,6 +213,9 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
     expect(unauthorized.status).toBe(404);
     const noSession = await fetch(`${base}/conversations`);
     expect(noSession.status).toBe(401);
+    const marked = await fetch(`${base}/mark-all-read`, { method: 'POST', headers: { authorization: `Bearer ${memberToken}` } });
+    expect(marked.status).toBe(200);
+    expect((await marked.json() as { cursors: unknown[] }).cursors).toBeInstanceOf(Array);
     const refreshes = await Promise.all(Array.from({ length: 3 }, () => Promise.all([
       fetch(`${base}/conversations`, { headers: { authorization: `Bearer ${memberToken}` } }),
       fetch(`${base}/unread-counts`, { headers: { authorization: `Bearer ${memberToken}` } }),
@@ -274,6 +279,23 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
     const cursor = await db.transactionWithTenant(owner.tenantId, tx => tx.messageReceipt.findUniqueOrThrow({ where: { tenantId_conversationId_membershipId: { tenantId: owner.tenantId, conversationId: directId, membershipId: memberMembership } } }));
     expect(cursor.lastReadSequence).toBe(BigInt(later.sequence));
     expect(cursor.lastDeliveredSequence).toBeGreaterThanOrEqual(cursor.lastReadSequence);
+  });
+
+  it('marks authorized direct and channel conversations read at a monotonic snapshot', async () => {
+    const channel = await service.channel(owner, generalChannelId);
+    const directBefore = (await service.get(owner, directId)).lastSequence;
+    const channelBefore = (await service.get(owner, channel.id)).lastSequence;
+    await service.send(owner, directId, randomUUID(), 'bulk read direct snapshot');
+    await service.send(owner, channel.id, randomUUID(), 'bulk read channel snapshot');
+    const result = await service.markAllRead(member);
+    expect(result.cursors.find(row => row.conversationId === directId)?.lastReadSequence).toBe((BigInt(directBefore) + 1n).toString());
+    expect(result.cursors.find(row => row.conversationId === channel.id)?.lastReadSequence).toBe((BigInt(channelBefore) + 1n).toString());
+    expect(result.cursors.some(row => row.conversationId === privateChannelId)).toBe(false);
+    await service.send(owner, directId, randomUUID(), 'arrived after bulk snapshot');
+    await service.send(owner, channel.id, randomUUID(), 'arrived after channel snapshot');
+    const unread = await service.unread(member);
+    expect(unread.find(row => row.conversationId === directId)?.count).toBe(1);
+    expect(unread.find(row => row.conversationId === channel.id)?.count).toBe(1);
   });
 
   it('delivers persisted messages between two authenticated Socket.IO clients and recovers history', async () => {
@@ -478,4 +500,12 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
       await expect(service.get(member, directId)).rejects.toMatchObject({ status: 403 });
     } finally { client.disconnect(); }
   });
+
+  it('measures bounded same-tenant message transaction contention on synthetic fixtures', async () => {
+    const latencies:number[]=[];const started=performance.now();
+    for(let batch=0;batch<5;batch++)await Promise.all(Array.from({length:8},async(_,slot)=>{const at=performance.now();await service.send(owner,directId,randomUUID(),`R-035 synthetic ${batch}-${slot}`);latencies.push(performance.now()-at);}));
+    const elapsed=performance.now()-started;const sorted=[...latencies].sort((a,b)=>a-b);const percentile=(p:number)=>sorted[Math.ceil(p*sorted.length)-1]??0;
+    console.info('[R-035 isolated contention]',JSON.stringify({database:'motionexai_test_o10_381db8fd',messages:latencies.length,concurrency:8,p50Ms:Math.round(percentile(.5)),p95Ms:Math.round(percentile(.95)),elapsedMs:Math.round(elapsed),throughputPerSecond:Number((latencies.length*1000/elapsed).toFixed(1))}));
+    expect(latencies).toHaveLength(40);
+  },30_000);
 });

@@ -1,66 +1,17 @@
-import { BrowserWindow, shell } from 'electron';
+import { BrowserWindow, app } from 'electron';
 import { join } from 'node:path';
-import { EXTERNAL_URL_SCHEMES } from '../shared/ipc-channels';
-
-/**
- * Browser window management.
- *
- * The renderer loads the Next.js application. In development it loads the dev
- * server; in production it loads the built output. No insecure navigation is
- * allowed: external links are validated against an allow-list of schemes and
- * handed to the OS, never loaded into the app window.
- */
-export interface WindowOptions {
-  readonly devUrl: string;
-  readonly prodPath: string;
+import { trustedOrigin, type DesktopConfig } from '../shared/policy';
+export function createMainWindow(config:DesktopConfig):BrowserWindow {
+ const win=new BrowserWindow({width:1280,height:800,minWidth:760,minHeight:560,show:false,backgroundColor:'#f1f5f9',webPreferences:{preload:join(__dirname,'../preload/preload.js'),partition:'motionexai-desktop',contextIsolation:true,sandbox:true,nodeIntegration:false,webSecurity:true,allowRunningInsecureContent:false,webviewTag:false,navigateOnDragDrop:false,devTools:!app.isPackaged&&process.argv.includes('--dev')}});
+ win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+ win.webContents.on('will-attach-webview',e=>e.preventDefault());
+ win.webContents.on('will-navigate',event=>{if(!event.isMainFrame||!trustedOrigin(event.url,config.appOrigin))event.preventDefault();});
+ win.webContents.on('will-frame-navigate',event=>{if(!event.isMainFrame||!trustedOrigin(event.url,config.appOrigin))event.preventDefault();});
+ win.webContents.on('will-redirect',event=>{if(!event.isMainFrame||!trustedOrigin(event.url,config.appOrigin))event.preventDefault();});
+ win.once('ready-to-show',()=>win.show());
+ return win;
 }
-
-export function createMainWindow(options: WindowOptions): BrowserWindow {
-  const isDev = process.argv.includes('--dev');
-
-  const window = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    minWidth: 900,
-    minHeight: 600,
-    show: false,
-    webPreferences: {
-      preload: join(__dirname, '../preload/preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-    },
-  });
-
-  window.once('ready-to-show', () => window.show());
-
-  if (isDev) {
-    void window.loadURL(options.devUrl);
-    window.webContents.openDevTools({ mode: 'detach' });
-  } else {
-    void window.loadFile(options.prodPath);
-  }
-
-  // Block navigation to anything other than the app origin; open approved
-  // external URLs in the system browser instead.
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    if (EXTERNAL_URL_SCHEMES.some((scheme) => url.startsWith(scheme))) {
-      void shell.openExternal(url);
-    }
-    return { action: 'deny' };
-  });
-
-  window.webContents.on('will-navigate', (event, url) => {
-    const allowed = isDev ? url.startsWith(options.devUrl) : url.startsWith('file:');
-    if (!allowed) {
-      event.preventDefault();
-      if (EXTERNAL_URL_SCHEMES.some((scheme) => url.startsWith(scheme))) {
-        void shell.openExternal(url);
-      }
-    }
-  });
-
-  return window;
+export function showWindow(win:BrowserWindow){if(win.isDestroyed())return;if(win.isMinimized())win.restore();win.show();win.focus();}
+export async function loadWorkspace(win:BrowserWindow,config:DesktopConfig){
+ try {await win.loadURL(config.appOrigin);} catch {if(!win.isDestroyed()){await win.loadFile(join(app.getAppPath(),'resources/unavailable.html')).catch(()=>undefined);showWindow(win);}}
 }

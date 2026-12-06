@@ -20,6 +20,8 @@ export function AuthScreen({
   const { signIn } = useAuth();
   const [submitting, setSubmitting] = React.useState(false);
 
+  React.useEffect(() => { if (error) setSubmitting(false); }, [error]);
+
   const handleSignIn = () => {
     setSubmitting(true);
     onClearError();

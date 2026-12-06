@@ -40,7 +40,7 @@ export class ApiClient {
 
   listConversations() { return this.request<ConversationView[]>('/messaging/conversations'); }
   getConversation(id:string) { return this.request<ConversationView>(`/messaging/conversations/${encodeURIComponent(id)}`); }
-  sendMessage(id:string, body:{clientMessageId:string;content:string}) { return this.request<MessageView>(`/messaging/conversations/${encodeURIComponent(id)}/messages`,{method:'POST',body}); }
+  sendMessage(id:string, body:{clientMessageId:string;content:string;attachmentId?:string}) { return this.request<MessageView>(`/messaging/conversations/${encodeURIComponent(id)}/messages`,{method:'POST',body}); }
   getMessages(id:string,before?:string,limit=50) { const q=new URLSearchParams({limit:String(limit),...(before?{before}:{})});return this.request<MessageView[]>(`/messaging/conversations/${encodeURIComponent(id)}/messages?${q}`); }
   syncMessages(id:string,after='0') { return this.request<MessageSyncResponse>(`/messaging/conversations/${encodeURIComponent(id)}/sync?after=${encodeURIComponent(after)}`); }
   updateReceipt(id:string,body:ReceiptRequest) { return this.request<ReceiptView>(`/messaging/conversations/${encodeURIComponent(id)}/receipts`,{method:'POST',body}); }

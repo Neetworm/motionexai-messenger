@@ -25,7 +25,7 @@ export function mergeMessages(conversationId: string, ...pages: readonly (readon
     if (m.conversationId !== conversationId || sequence(m.sequence) <= 0n) throw new Error('Unexpected message response.');
     const seq = sequence(m.sequence).toString();
     const previous = ids.get(m.id);
-    if (previous && (previous.sequence !== m.sequence || previous.senderMembershipId !== m.senderMembershipId || previous.clientMessageId !== m.clientMessageId || previous.content !== m.content)) throw new Error('Conflicting message identity.');
+    if (previous && (previous.sequence !== m.sequence || previous.senderMembershipId !== m.senderMembershipId || previous.clientMessageId !== m.clientMessageId || previous.content !== m.content || (previous.attachment?.id ?? null) !== (m.attachment?.id ?? null))) throw new Error('Conflicting message identity.');
     if (sequences.has(seq) && sequences.get(seq) !== m.id) throw new Error('Conflicting message sequence.');
     sequences.set(seq, m.id); ids.set(m.id, m);
   }
@@ -48,14 +48,14 @@ export function advanceCursor(conversationId: string, cursor: string, items: rea
   return { cursor: next.toString(), caughtUp: next >= high };
 }
 
-export interface PendingMessage { readonly conversationId: string; readonly clientMessageId: string; readonly content: string; readonly status: 'sending' | 'failed'; readonly error?: string; }
+export interface PendingMessage { readonly conversationId: string; readonly clientMessageId: string; readonly content: string; readonly attachmentId?: string; readonly status: 'sending' | 'failed'; readonly error?: string; }
 export function reconcilePending(pending: readonly PendingMessage[], messages: readonly MessageView[], selfId: string): PendingMessage[] {
-  return pending.filter(p => !messages.some(m => m.conversationId === p.conversationId && m.senderMembershipId === selfId && m.clientMessageId === p.clientMessageId && m.content === p.content));
+  return pending.filter(p => !messages.some(m => m.conversationId === p.conversationId && m.senderMembershipId === selfId && m.clientMessageId === p.clientMessageId && m.content === p.content && (m.attachment?.id ?? null) === (p.attachmentId ?? null)));
 }
-export function newPending(conversationId: string, content: string, uuid: () => string = () => crypto.randomUUID()): PendingMessage {
+export function newPending(conversationId: string, content: string, uuid: () => string = () => crypto.randomUUID(), attachmentId?: string): PendingMessage {
   const trimmed = content.trim();
   if (!trimmed || trimmed.length > 10000) throw new Error('Enter 1 to 10,000 characters.');
-  return { conversationId, clientMessageId: uuid(), content: trimmed, status: 'sending' };
+  return { conversationId, clientMessageId: uuid(), content: trimmed, ...(attachmentId ? { attachmentId } : {}), status: 'sending' };
 }
 export type ObservedReceipt = ReceiptView & { readonly membershipId: string; readonly state: 'delivered' | 'read' };
 export type ReceiptMap = Readonly<Record<string, Readonly<Record<string, ObservedReceipt>>>>;

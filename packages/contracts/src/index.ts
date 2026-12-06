@@ -17,3 +17,6 @@ export * from './departments';
 export * from './teams';
 export * from './channels';
 export * from './messaging';
+export * from './files';
+export * from './search';
+export * from './meetings';

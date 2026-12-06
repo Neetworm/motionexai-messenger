@@ -55,8 +55,8 @@ export class RealtimeGateway {
       catch { ack?.({ ok: false, error: 'not_found' }); }
     });
     socket.on('conversation:unsubscribe', async (input: { conversationId?: string },ack?:(v:unknown)=>void) => { try{const a=await this.revalidate(socket);if(input?.conversationId)await socket.leave(this.room(a.tenantId,input.conversationId));ack?.({ok:true});}catch{ack?.({ok:false,error:'unauthorized'});} });
-    socket.on('message:send', async (input: { conversationId: string; clientMessageId: string; content: string }, ack?: (v: unknown) => void) => {
-      try { const actor=await this.revalidate(socket); const message=await this.messaging.send(actor,input?.conversationId,input?.clientMessageId,input?.content); ack?.({ok:true,message}); }
+    socket.on('message:send', async (input: { conversationId: string; clientMessageId: string; content: string; attachmentId?: string }, ack?: (v: unknown) => void) => {
+      try { const actor=await this.revalidate(socket); const message=await this.messaging.send(actor,input?.conversationId,input?.clientMessageId,input?.content,input?.attachmentId); ack?.({ok:true,message}); }
       catch { ack?.({ok:false,error:'message_rejected'}); }
     });
     socket.on('message:sync', async (input: { conversationId: string; after?: string }, ack?: (v: unknown) => void) => {

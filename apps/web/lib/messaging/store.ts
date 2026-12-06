@@ -3,7 +3,7 @@ import type { MessagingApi } from './api';
 import type { MessagingRealtime } from './realtime';
 import { advanceCursor, canCompose, compareSequence, conversationPeerId, mergeMessages, mergeReceipt, newPending, reconcilePending, type ObservedReceipt, type PendingMessage, type PresenceMap, type ReceiptMap } from './model';
 
-type Api = Pick<MessagingApi, 'snapshot' | 'resolveDirect' | 'resolveChannel' | 'get' | 'history' | 'sync' | 'send' | 'receipt' | 'unread'>;
+type Api = Pick<MessagingApi, 'snapshot' | 'resolveDirect' | 'resolveChannel' | 'get' | 'history' | 'sync' | 'send' | 'receipt' | 'unread' | 'markAllRead'>;
 type Realtime = Pick<MessagingRealtime, 'useToken' | 'reconcile' | 'reconnect' | 'receipt' | 'close'>;
 export interface MessagingState {
   phase: 'loading' | 'ready' | 'error';
@@ -155,6 +155,13 @@ export class MessagingStore {
     if (result.kind === 'direct' && (!result.participantMembershipIds.includes(this.selfId) || !this.state.conversations.find(c => c.id === id)?.participantMembershipIds.includes(this.selfId))) throw new Error('Conversation is no longer available.');
     await this.open(result);
   });
+  /** Search-result navigation performs a fresh detail authorization instead of
+   * trusting the most recent conversation-list snapshot. */
+  openAuthorized = (id: string) => this.action(async () => {
+    const result = await this.api.get(id, this.controller.signal);
+    if (result.id !== id) throw new Error('Unexpected conversation response.');
+    await this.open(result);
+  });
   direct = (membershipId: string) => this.action(async () => {
     if (membershipId === this.selfId || !this.state.members.some(m => m.membershipId === membershipId && m.status === 'active')) throw new Error('Select an active employee.');
     const c = await this.api.resolveDirect(membershipId, this.controller.signal);
@@ -221,12 +228,12 @@ export class MessagingStore {
     this.merge(id, items);
     this.patch({ hasOlder: items.length > 0 && compareSequence(items[0].sequence, '1') > 0 });
   });
-  send = (content: string): boolean => {
+  send = (content: string, attachmentId?: string): boolean => {
     const id = this.state.selected;
     const c = this.state.conversations.find(x => x.id === id);
     if (!this.alive || this.state.busy || !id || !c || !this.state.historyReady || this.state.stale || !canCompose(c, this.selfId, this.state.channels, this.state.members)) return false;
     try {
-      const p = newPending(id, content, this.uuid);
+      const p = newPending(id, content, this.uuid, attachmentId);
       this.patch({ pending: [...this.state.pending, p] });
       this.action(() => this.dispatch(p)); return true;
     } catch (e) { this.patch({ error: messageOf(e) }); return false; }
@@ -244,9 +251,9 @@ export class MessagingStore {
     }
     this.patch({ pending: this.state.pending.map(x => x.clientMessageId === p.clientMessageId ? { ...x, status: 'sending', error: undefined } : x) });
     try {
-      const m = await this.api.send(p.conversationId, { clientMessageId: p.clientMessageId, content: p.content }, this.controller.signal);
+      const m = await this.api.send(p.conversationId, { clientMessageId: p.clientMessageId, content: p.content, ...(p.attachmentId ? { attachmentId: p.attachmentId } : {}) }, this.controller.signal);
       if (!this.alive) return;
-      if (m.conversationId !== p.conversationId || m.senderMembershipId !== this.selfId || m.clientMessageId !== p.clientMessageId || m.content !== p.content) throw new Error('Unexpected send acknowledgement.');
+      if (m.conversationId !== p.conversationId || m.senderMembershipId !== this.selfId || m.clientMessageId !== p.clientMessageId || m.content !== p.content || (m.attachment?.id ?? null) !== (p.attachmentId ?? null)) throw new Error('Unexpected send acknowledgement.');
       this.merge(p.conversationId, [m]); // durable ACK, but do not advance sync cursor
       this.hint();
     } catch (e) {
@@ -268,6 +275,24 @@ export class MessagingStore {
       if (!this.alive) return;
       const ids = new Set(this.state.conversations.map(c => c.id));
       this.patch({ unread: Object.fromEntries(counts.filter(u => ids.has(u.conversationId) && Number.isSafeInteger(u.count) && u.count >= 0).map(u => [u.conversationId, u.count])) });
+    });
+  };
+  markAllRead = () => {
+    if (!this.alive || this.state.busy || this.state.stale || this.state.phase !== 'ready') return;
+    this.action(async () => {
+      const allowed = new Set(this.state.conversations.filter(c => c.kind === 'direct' || c.kind === 'channel').map(c => c.id));
+      const result = await this.api.markAllRead(this.controller.signal);
+      if (!this.alive) return;
+      for (const cursor of result.cursors) {
+        if (!/^\d+$/.test(cursor.lastReadSequence)) throw new Error('Unexpected mark-all-read response.');
+        if (!allowed.has(cursor.conversationId)) continue;
+        const previous = this.observedRead[cursor.conversationId] ?? '0';
+        if (compareSequence(cursor.lastReadSequence, previous) > 0) this.observedRead[cursor.conversationId] = cursor.lastReadSequence;
+      }
+      if (this.state.selected) this.patch({ ownRead: this.observedRead[this.state.selected] ?? this.state.ownRead });
+      const counts = await this.api.unread(this.controller.signal);
+      if (!this.alive) return;
+      this.patch({ unread: Object.fromEntries(counts.filter(u => allowed.has(u.conversationId) && Number.isSafeInteger(u.count) && u.count >= 0).map(u => [u.conversationId, u.count])) });
     });
   };
   private applyOwnReceipt(id: string, r: ReceiptView) {

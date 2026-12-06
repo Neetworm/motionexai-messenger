@@ -31,7 +31,7 @@ export interface RealtimeClient {
   onMessage(handler: (event: DomainEvent) => void): void;
   subscribeConversation(conversationId: string): Promise<void>;
   unsubscribeConversation(conversationId:string):Promise<void>;
-  sendMessage(conversationId: string, clientMessageId: string, content: string): Promise<MessageView>;
+  sendMessage(conversationId: string, clientMessageId: string, content: string, attachmentId?: string): Promise<MessageView>;
   syncConversation(conversationId: string, after?: string): Promise<{ items: MessageView[]; highWaterSequence: string }>;
   onConversationMessage(handler: (event: ConversationEvent) => void): () => void;
   updateReceipt(conversationId:string, receipt:ReceiptRequest):Promise<ReceiptView>;
@@ -92,8 +92,8 @@ export function createRealtimeClient(config: RealtimeClientConfig): RealtimeClie
       return emitAck('conversation:subscribe', { conversationId });
     },
     unsubscribeConversation(conversationId:string):Promise<void>{return emitAck('conversation:unsubscribe',{conversationId});},
-    async sendMessage(conversationId: string, clientMessageId: string, content: string): Promise<MessageView> {
-      const response = await emitAck<{ message: MessageView }>('message:send', { conversationId, clientMessageId, content });
+    async sendMessage(conversationId: string, clientMessageId: string, content: string, attachmentId?: string): Promise<MessageView> {
+      const response = await emitAck<{ message: MessageView }>('message:send', { conversationId, clientMessageId, content, attachmentId });
       return response.message;
     },
     syncConversation(conversationId: string, after = '0'): Promise<{ items: MessageView[]; highWaterSequence: string }> {

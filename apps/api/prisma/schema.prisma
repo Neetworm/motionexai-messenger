@@ -58,6 +58,10 @@ model Organization {
   messages Message[]
   receipts MessageReceipt[]
   outboxEvents OutboxEvent[]
+  files FileAsset[]
+  meetings Meeting[]
+  meetingParticipants MeetingParticipant[]
+  retiredMeetingRooms RetiredMeetingRoom[]
 
   @@map("organizations")
 }
@@ -107,6 +111,7 @@ model Session {
   revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(6)
 
   user User @relation(fields: [userId], references: [id])
+  meetingParticipants MeetingParticipant[]
 
   @@index([userId], name: "ix_session_user_id")
   @@index([expiresAt], name: "ix_session_expires_at")
@@ -142,7 +147,10 @@ model Membership {
   directConversationsAsA Conversation[] @relation("DirectParticipantA")
   directConversationsAsB Conversation[] @relation("DirectParticipantB")
   sentMessages Message[]
+  uploadedFiles FileAsset[]
   receipts MessageReceipt[]
+  hostedMeetings Meeting[]
+  meetingParticipants MeetingParticipant[]
 
   @@unique([tenantId, id], name: "uq_membership_tenant_id", map: "uq_membership_tenant_id")
   /// A user may hold at most one membership per tenant.
@@ -416,6 +424,7 @@ model Conversation {
   participantB Membership? @relation("DirectParticipantB", fields: [tenantId, participantBId], references: [tenantId, id], onDelete: Cascade)
   messages Message[]
   receipts MessageReceipt[]
+  meeting Meeting?
   @@unique([tenantId, id], map: "uq_conversations_tenant_id")
   @@unique([tenantId, channelId], map: "uq_conversations_channel")
   @@unique([tenantId, participantAId, participantBId], map: "uq_conversations_direct_pair")
@@ -436,6 +445,9 @@ model Message {
   conversation Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
   sender Membership @relation(fields: [tenantId, senderMembershipId], references: [tenantId, id], onDelete: Cascade)
   outboxEvents OutboxEvent[]
+  attachmentId String? @map("attachment_id") @db.Uuid
+  attachment FileAsset? @relation(fields: [tenantId, attachmentId], references: [tenantId, id], onDelete: Restrict, map: "messages_attachment_fkey")
+  @@unique([tenantId, attachmentId], map: "uq_messages_attachment")
   @@unique([tenantId, id], map: "uq_messages_tenant_id")
   @@unique([tenantId, senderMembershipId, clientMessageId], map: "uq_messages_idempotency")
   @@unique([tenantId, conversationId, sequence], map: "uq_messages_sequence")
@@ -472,4 +484,75 @@ model OutboxEvent {
   message Message @relation(fields: [tenantId, messageId], references: [tenantId, id], onDelete: Cascade)
   @@index([tenantId, processedAt, availableAt])
   @@map("message_outbox")
+}
+
+model FileAsset {
+  id String @id @default(uuid()) @db.Uuid
+  tenantId String @map("tenant_id") @db.Uuid
+  uploaderMembershipId String @map("uploader_membership_id") @db.Uuid
+  name String @db.VarChar(200)
+  mediaType String @map("media_type") @db.VarChar(100)
+  size Int
+  sha256 String @db.Char(64)
+  status String @default("quarantined") @db.VarChar(16)
+  storageRemoved Boolean @default(false) @map("storage_removed")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  uploader Membership @relation(fields: [tenantId, uploaderMembershipId], references: [tenantId, id], onDelete: Restrict, map: "file_assets_uploader_fkey")
+  message Message?
+  @@unique([tenantId, id], map: "uq_files_tenant_id")
+  @@index([tenantId, uploaderMembershipId, createdAt, id], map: "files_uploader_idx")
+  @@index([tenantId, status, storageRemoved, updatedAt], map: "files_cleanup_idx")
+  @@map("file_assets")
+}
+
+model Meeting {
+  id String @id @default(uuid()) @db.Uuid
+  tenantId String @map("tenant_id") @db.Uuid
+  hostMembershipId String @map("host_membership_id") @db.Uuid
+  conversationId String @map("conversation_id") @db.Uuid
+  title String @db.VarChar(200)
+  kind String @db.VarChar(16)
+  status String @db.VarChar(16)
+  room String @unique @db.VarChar(80)
+  scheduledAt DateTime @map("scheduled_at") @db.Timestamptz(6)
+  endedAt DateTime? @map("ended_at") @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  host Membership @relation(fields: [tenantId, hostMembershipId], references: [tenantId, id], onDelete: NoAction)
+  conversation Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: NoAction)
+  participants MeetingParticipant[]
+  @@unique([tenantId, id], map: "uq_meetings_tenant_id")
+  @@unique([tenantId, conversationId], map: "uq_meetings_conversation")
+  @@index([tenantId, status, scheduledAt])
+  @@map("meetings")
+}
+
+model MeetingParticipant {
+  tenantId String @map("tenant_id") @db.Uuid
+  meetingId String @map("meeting_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  response String @db.VarChar(16)
+  leaseId String? @map("lease_id") @db.Uuid
+  sessionId String? @map("session_id") @db.Uuid
+  leaseUntil DateTime? @map("lease_until") @db.Timestamptz(6)
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  meeting Meeting @relation(fields: [tenantId, meetingId], references: [tenantId, id], onDelete: Cascade)
+  membership Membership @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: NoAction)
+  session Session? @relation(fields: [sessionId], references: [id], onDelete: NoAction)
+  @@id([tenantId, meetingId, membershipId])
+  @@index([tenantId, membershipId, response])
+  @@map("meeting_participants")
+}
+
+model RetiredMeetingRoom {
+  room String @id @db.VarChar(80)
+  tenantId String @map("tenant_id") @db.Uuid
+  removedIdentity String? @map("removed_identity") @db.VarChar(80)
+  retryAt DateTime @default(now()) @map("retry_at") @db.Timestamptz(6)
+  retireUntil DateTime @map("retire_until") @db.Timestamptz(6)
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  @@index([tenantId, retryAt])
+  @@map("retired_meeting_rooms")
 }

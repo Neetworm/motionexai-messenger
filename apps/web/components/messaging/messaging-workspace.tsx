@@ -3,7 +3,8 @@
 import * as React from 'react';
 import { ArrowLeft, Hash, LockKeyhole, MessageSquare, RefreshCw, Send, Users, Wifi, WifiOff } from 'lucide-react';
 import { Avatar, Button, getInitials } from '@motionexai/ui';
-import type { ConversationView, MessageView } from '@motionexai/contracts';
+import type { AttachmentView, ConversationView, MessageView } from '@motionexai/contracts';
+import { AttachmentDownload, AttachmentPicker } from '@/components/files/file-actions';
 import { useAuth } from '@/lib/auth-provider';
 import { MessagingApi } from '@/lib/messaging/api';
 import { MessagingRealtime } from '@/lib/messaging/realtime';
@@ -69,7 +70,7 @@ function ScopedMessaging({ userId, tenantId, membershipId, run, sessionRevision,
     const request = decideSelectionRestoration(requested.current, target);
     requested.current = request.requested;
     if (!request.restore) return;
-    if (initialConversationId) controller.current?.select(initialConversationId);
+    if (initialConversationId) controller.current?.openAuthorized(initialConversationId);
     else if (initialChannelId) controller.current?.channel(initialChannelId);
     else if (initialMembershipId) controller.current?.direct(initialMembershipId);
   }, [state.phase, state.busy, state.stale, initialConversationId, initialChannelId, initialMembershipId]);
@@ -82,6 +83,7 @@ function ScopedMessaging({ userId, tenantId, membershipId, run, sessionRevision,
   const people = state.members.filter(m => m.status === 'active' && m.membershipId !== membershipId);
   const presence = (id: string) => state.connected ? state.presence[id] : undefined;
   const count = (id: string) => !state.stale ? state.unread[id] : undefined;
+  const unreadTotal = Object.values(state.unread).reduce((total, value) => total + value, 0);
   return <section aria-label="Workspace messaging" className="space-y-4 text-slate-900">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-blue-600">Workspace · Collaboration</p><h1 className="mt-1 text-2xl font-semibold tracking-tight">Messages</h1><p className="text-sm text-slate-500">Direct conversations and organization channels</p></div>
@@ -91,6 +93,7 @@ function ScopedMessaging({ userId, tenantId, membershipId, run, sessionRevision,
         </span>
         <Button type="button" variant="outline" size="sm" onClick={() => controller.current?.refresh()}><RefreshCw className="h-4 w-4"/> Refresh</Button>
         {!state.connected && <Button type="button" variant="outline" size="sm" onClick={() => controller.current?.retryConnection()}>Reconnect</Button>}
+        <Button type="button" variant="outline" size="sm" disabled={state.phase !== 'ready' || state.busy || state.stale || (unreadTotal === 0 && !state.warning.includes('Unread counts unavailable'))} onClick={() => controller.current?.markAllRead()}>Mark all as read{unreadTotal > 0 ? ` (${unreadTotal})` : ''}</Button>
       </div>
     </header>
     <p className="text-xs text-slate-500" role="status">{state.connectionNote}{state.stale ? ' · Last verified data may be stale; sending is paused.' : ''}</p>
@@ -138,6 +141,8 @@ function ScopedMessaging({ userId, tenantId, membershipId, run, sessionRevision,
 
 function Thread({ conversation, state, selfId, store, onManageChannels }: { conversation: ConversationView; state: MessagingState; selfId: string; store: React.MutableRefObject<MessagingStore | null>; onManageChannels?: () => void }) {
   const [draft, setDraft] = React.useState('');
+  const [attachment, setAttachment] = React.useState<AttachmentView | null>(null);
+  const [attachmentBusy, setAttachmentBusy] = React.useState(false);
   const scroll = React.useRef<HTMLDivElement | null>(null);
   const nearBottom = React.useRef(true);
   const olderAnchor = React.useRef<{ height: number; top: number } | null>(null);
@@ -156,7 +161,7 @@ function Thread({ conversation, state, selfId, store, onManageChannels }: { conv
     else if (nearBottom.current) element.scrollTop = element.scrollHeight;
   }, [first, last, pending.length, state.historyReady]);
   React.useEffect(() => { if (!state.busy) olderAnchor.current = null; }, [state.busy]);
-  const submit = () => { if (store.current?.send(draft)) { setDraft(''); nearBottom.current = true; } };
+  const submit = () => { if (attachmentBusy) return; if (store.current?.send(draft.trim() || (attachment ? 'Shared a file' : ''), attachment?.id)) { setDraft(''); setAttachment(null); nearBottom.current = true; } };
   const person = (m: MessageView) => state.members.find(x => x.membershipId === m.senderMembershipId);
   return <div className="flex min-w-0 flex-col bg-[#f7f9fd]">
     <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 sm:px-5">
@@ -169,15 +174,15 @@ function Thread({ conversation, state, selfId, store, onManageChannels }: { conv
       <ol className="space-y-4" aria-label="Persisted messages">
         {state.messages.map(m => { const mine = m.senderMembershipId === selfId; const name = mine ? 'You' : person(m)?.displayName ?? 'Organization member'; const timestamp = new Date(m.createdAt); return <li key={m.id} className={`flex items-start gap-2 ${mine ? 'justify-end' : 'justify-start'}`}>
           {!mine && <Avatar className="mt-4 h-8 w-8 shrink-0">{getInitials(name)}</Avatar>}
-          <div className="min-w-0 max-w-[85%] sm:max-w-[76%]"><div className={`mb-1 flex flex-wrap gap-2 text-[11px] text-slate-500 ${mine ? 'justify-end' : ''}`}><span className="font-semibold">{name}</span><time dateTime={m.createdAt}>{Number.isNaN(timestamp.getTime()) ? 'Time unavailable' : timestamp.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time></div><div className={`whitespace-pre-wrap break-words rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${mine ? 'rounded-tr-sm bg-blue-600 text-white' : 'rounded-tl-sm border border-slate-200 bg-white text-slate-800'}`} style={{ overflowWrap: 'anywhere' }}>{m.content}</div>{mine && <div className="mt-1 text-right text-[10px] font-medium text-slate-500">{receiptLabel(m, state.receipts, selfId, conversation.kind === 'direct', peerId ?? undefined)}</div>}</div>
+          <div className="min-w-0 max-w-[85%] sm:max-w-[76%]"><div className={`mb-1 flex flex-wrap gap-2 text-[11px] text-slate-500 ${mine ? 'justify-end' : ''}`}><span className="font-semibold">{name}</span><time dateTime={m.createdAt}>{Number.isNaN(timestamp.getTime()) ? 'Time unavailable' : timestamp.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time></div><div className={`whitespace-pre-wrap break-words rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${mine ? 'rounded-tr-sm bg-blue-600 text-white' : 'rounded-tl-sm border border-slate-200 bg-white text-slate-800'}`} style={{ overflowWrap: 'anywhere' }}>{m.content}</div>{m.attachment && <AttachmentDownload file={m.attachment}/>} {mine && <div className="mt-1 text-right text-[10px] font-medium text-slate-500">{receiptLabel(m, state.receipts, selfId, conversation.kind === 'direct', peerId ?? undefined)}</div>}</div>
         </li>; })}
       </ol>
-      {pending.map(p => <div key={p.clientMessageId} className="mt-4 flex justify-end"><div className="max-w-[85%] min-w-0"><div className="whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-sm text-slate-700" style={{ overflowWrap: 'anywhere' }}>{p.content}</div><div className="mt-1 flex flex-wrap items-center justify-end gap-2 text-[11px]"><span className={p.status === 'failed' ? 'text-rose-700' : 'text-slate-500'}>{p.status === 'failed' ? 'Not confirmed · retry safely' : 'Sending…'}</span>{p.status === 'failed' && <button type="button" disabled={state.busy || state.stale || !canSend} className="font-semibold text-blue-700 underline disabled:opacity-50" onClick={() => store.current?.retry(p.clientMessageId)}>Retry same message</button>}</div>{p.error && <p className="break-words text-right text-[11px] text-rose-700">{p.error}</p>}</div></div>)}
+      {pending.map(p => <div key={p.clientMessageId} className="mt-4 flex justify-end"><div className="max-w-[85%] min-w-0"><div className="whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-sm text-slate-700" style={{ overflowWrap: 'anywhere' }}>{p.content}{p.attachmentId && <span className="block text-xs">Attachment included</span>}</div><div className="mt-1 flex flex-wrap items-center justify-end gap-2 text-[11px]"><span className={p.status === 'failed' ? 'text-rose-700' : 'text-slate-500'}>{p.status === 'failed' ? 'Not confirmed · retry safely' : 'Sending…'}</span>{p.status === 'failed' && <button type="button" disabled={state.busy || state.stale || !canSend} className="font-semibold text-blue-700 underline disabled:opacity-50" onClick={() => store.current?.retry(p.clientMessageId)}>Retry same message</button>}</div>{p.error && <p className="break-words text-right text-[11px] text-rose-700">{p.error}</p>}</div></div>)}
     </div>
     <footer className="space-y-2 border-t border-slate-200 bg-white p-3 sm:p-4">
       <p className="text-[11px] text-slate-500" role="status">{state.syncing ? 'Synchronizing confirmed message history…' : state.connected ? 'Receipts and presence reflect observed server events only.' : 'Realtime disconnected. REST send and synchronization may still work.'}</p>
       {!canSend ? <div className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">{conversation.kind === 'direct' ? 'Posting is unavailable until an active counterpart is verified. Choose the employee from the direct conversation picker.' : 'You can read this channel, but posting requires active channel membership.'} {conversation.kind === 'channel' && onManageChannels && <button type="button" className="font-semibold text-blue-700 underline" onClick={onManageChannels}>Manage membership</button>}</div> : <form onSubmit={e => { e.preventDefault(); submit(); }} className="space-y-1">
-        <div className="flex items-end gap-2"><label className="sr-only" htmlFor="f02-message">Message</label><textarea id="f02-message" rows={2} maxLength={10000} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !state.busy && !state.stale && state.historyReady) { e.preventDefault(); submit(); } }} placeholder="Write a message…" className={`${fieldClass} min-h-12 flex-1 resize-y`} disabled={state.stale || !state.historyReady}/><Button type="submit" disabled={state.busy || state.stale || !state.historyReady || !draft.trim()} className="shrink-0"><Send className="h-4 w-4"/> Send</Button></div>
+        <AttachmentPicker value={attachment} onChange={setAttachment} onBusy={setAttachmentBusy} disabled={state.busy || state.stale || !state.historyReady}/><div className="flex items-end gap-2"><label className="sr-only" htmlFor="f02-message">Message</label><textarea id="f02-message" rows={2} maxLength={10000} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !state.busy && !state.stale && state.historyReady) { e.preventDefault(); submit(); } }} placeholder="Write a message…" className={`${fieldClass} min-h-12 flex-1 resize-y`} disabled={state.stale || !state.historyReady}/><Button type="submit" disabled={state.busy || state.stale || !state.historyReady || attachmentBusy || (!draft.trim() && !attachment)} className="shrink-0"><Send className="h-4 w-4"/> Send</Button></div>
         <div className="flex justify-between gap-2 text-[10px] text-slate-400"><span>Enter to send · Shift + Enter for a new line</span><span>{draft.length}/10,000</span></div>
       </form>}
     </footer>

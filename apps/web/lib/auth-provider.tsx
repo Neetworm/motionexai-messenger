@@ -4,6 +4,7 @@ import * as React from 'react';
 import { createOidcClient, randomUrlSafeString, computeCodeChallenge, type OidcClient, type TokenSet } from '@motionexai/auth-client';
 import type { AuthenticatedIdentity, CreateWorkspaceResponse, MeResponse, SessionResponse, WorkspaceSummary } from '@motionexai/contracts';
 import { ApiService } from './api';
+import { getDesktopBridge, DESKTOP_REDIRECT, DESKTOP_NONCE, validateDesktopTokens } from './desktop-bridge';
 import { WebTokenStorage, WebSessionStorage } from './token-storage';
 import { executeSessionRequest } from './workspace-session';
 import type { SessionExpectation, SessionRequestRunner } from './workspace-api';
@@ -60,8 +61,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // the provider's mount effect. Nothing accesses browser storage during SSR.
   const getClients = React.useCallback(() => {
     if (!clients.current) {
+      const desktop = getDesktopBridge();
+      const issuer = getKeycloakIssuer(), clientId = getKeycloakClientId();
       clients.current = {
-        oidc: createOidcClient({ issuer: getKeycloakIssuer(), clientId: getKeycloakClientId(), redirectUri: getOidcRedirectUri(), scope: getOidcScope() }, new WebTokenStorage()),
+        oidc: createOidcClient({ issuer, clientId, redirectUri: desktop ? DESKTOP_REDIRECT : getOidcRedirectUri(), scope: getOidcScope(), ...(desktop ? { validateInitialTokens: (tokens: TokenSet) => validateDesktopTokens(tokens, issuer, clientId) } : {}) }, new WebTokenStorage()),
         api: new ApiService(async () => (await storage.current.load())?.token ?? null),
       };
     }
@@ -238,19 +241,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => { mounted.current = false; clearTimer(); };
   }, [clearTimer, establish, failSession, getClients, renewOidc, serial]);
 
-  const signIn = React.useCallback(() => {
-    void (async () => {
-      try {
-        const { oidc } = getClients();
-        const verifier = randomUrlSafeString(32);
-        const oauthState = randomUrlSafeString(16);
-        window.sessionStorage.setItem(STORAGE_KEYS.pkceVerifier, verifier);
-        window.sessionStorage.setItem(STORAGE_KEYS.pkceState, oauthState);
-        window.location.assign(oidc.buildAuthorizationUrl(oauthState, await computeCodeChallenge(verifier)));
-      } catch (err) { setState(s => ({ ...s, error: messageOf(err, 'Could not start sign-in.') })); }
-    })();
-  }, [getClients]);
-
   const handleCallback = React.useCallback(({ code, state: oauthState }: { code: string; state: string }): Promise<void> => {
     const key = `${oauthState}:${code}`;
     if (callback.current?.key === key) return callback.current.promise;
@@ -274,6 +264,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     callback.current = { key, promise };
     return promise;
   }, [establish, failSession, getClients, serial]);
+
+  const desktopSigningIn = React.useRef(false);
+  const signIn = React.useCallback(() => {
+    const desktop = getDesktopBridge();
+    if (desktop && (desktopSigningIn.current || signingOut.current)) return;
+    if (desktop) desktopSigningIn.current = true;
+    void (async () => {
+      try {
+        const { oidc } = getClients();
+        const verifier = randomUrlSafeString(32);
+        const oauthState = randomUrlSafeString(16);
+        window.sessionStorage.setItem(STORAGE_KEYS.pkceVerifier, verifier);
+        window.sessionStorage.setItem(STORAGE_KEYS.pkceState, oauthState);
+        const url = oidc.buildAuthorizationUrl(oauthState, await computeCodeChallenge(verifier));
+        if (!desktop) { window.location.assign(url); return; }
+        callback.current = null;
+        const nonce = randomUrlSafeString(32);
+        window.sessionStorage.setItem(DESKTOP_NONCE, nonce);
+        const target = new URL(url); target.searchParams.set('nonce', nonce);
+        const result = await desktop.signIn(target.toString());
+        if (result.iss !== getKeycloakIssuer().replace(/\/+$/, '') || result.state !== oauthState || !result.code) throw new Error('Invalid desktop callback.');
+        await handleCallback({ code: result.code, state: result.state });
+      } catch (err) {
+        if (desktop) {
+          window.sessionStorage.removeItem(STORAGE_KEYS.pkceState);
+          window.sessionStorage.removeItem(STORAGE_KEYS.pkceVerifier);
+          callback.current = null;
+        }
+        setState(s => ({ ...s, error: desktop ? 'Desktop sign-in did not complete. Check identity configuration or try again.' : messageOf(err, 'Could not start sign-in.') }));
+      } finally {
+        if (desktop) { window.sessionStorage.removeItem(DESKTOP_NONCE); desktopSigningIn.current = false; }
+      }
+    })();
+  }, [getClients, handleCallback]);
 
   const refreshWorkspaces = React.useCallback(() => serial(async () => {
     if (signingOut.current) return;
@@ -330,15 +354,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     clearTimer();
     setState({ ...emptyState, status: 'loading' });
     return serial(async () => {
+      const desktop = getDesktopBridge();
       let logoutUrl: string | null = null;
       try {
         const { oidc, api } = getClients();
         // Capture the ID token BEFORE clearing storage. It is used only as the
         // OIDC RP-initiated logout hint, never logged or sent to our API.
-        const tokens = await oidc.getTokens();
-        const url = new URL(oidc.buildEndSessionUrl(window.location.origin + '/'));
-        if (tokens?.idToken) url.searchParams.set('id_token_hint', tokens.idToken);
-        logoutUrl = url.toString();
+        if (!desktop) {
+          const tokens = await oidc.getTokens();
+          const url = new URL(oidc.buildEndSessionUrl(window.location.origin + '/'));
+          if (tokens?.idToken) url.searchParams.set('id_token_hint', tokens.idToken);
+          logoutUrl = url.toString();
+        }
         try { await api.logout(); } catch { /* clear local state regardless */ }
       } catch { /* still clear local state */ }
       try { await clients.current?.oidc.clearTokens(); } catch { /* continue cleanup */ }
@@ -347,6 +374,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       window.sessionStorage.removeItem(STORAGE_KEYS.pkceVerifier);
       callback.current = null;
       pickerOpen.current = false;
+      if (desktop) {
+        window.sessionStorage.removeItem(DESKTOP_NONCE);
+        let completed = false;
+        try { completed = await desktop.signOut(); } catch { /* local logout already completed */ }
+        signingOut.current = false;
+        setState({ ...emptyState, error: completed ? null : 'Signed out locally. System-browser Keycloak logout was not confirmed.' });
+        return;
+      }
       // Do not expose a sign-in button while the browser is navigating to logout.
       if (logoutUrl) {
         try { window.location.replace(logoutUrl); return; } catch { /* show sign-in */ }

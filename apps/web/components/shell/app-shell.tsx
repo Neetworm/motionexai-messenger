@@ -12,6 +12,7 @@ import { Directory, Invitations, InvitationToken } from '@/components/organizati
 import { Structure } from '@/components/organization/structure';
 import { Channels } from '@/components/organization/channels';
 import { MessagingWorkspace } from '@/components/messaging';
+import { MeetingsWorkspace, IncomingCalls } from '@/components/meetings';
 import { PreviewWorkspace, isPreviewPage, type PreviewPage } from '@/components/previews';
 import { mergeShellHistoryState, restoreShellNavigation, shellPageHref, type SelectedShellResource } from '@/lib/shell-navigation';
 type ShellPage = OrgPage | PreviewPage;
@@ -30,6 +31,8 @@ export function AppShell() {
     const [mobile, setMobile] = React.useState(false);
     const [selectedChannel, setSelectedChannel] = React.useState('');
     const [selectedConversation, setSelectedConversation] = React.useState('');
+    const [selectedMeeting, setSelectedMeeting] = React.useState('');
+    const [messageMembership, setMessageMembership] = React.useState('');
     const [department, setDepartment] = React.useState('');
     const [team, setTeam] = React.useState('');
     const [data, setData] = React.useState<WorkspaceData | null>(null);
@@ -94,6 +97,7 @@ export function AppShell() {
     }, [tenantId]);
     const onConversationSelection = React.useCallback((id: string | null) => {
         setSelectedConversation(id ?? '');
+        if (id) setMessageMembership('');
         const current = restoreShellNavigation(window.history.state, new URL(window.location.href).searchParams.get('page'), tenantId);
         if (current.page === 'messages') window.history.replaceState(mergeShellHistoryState(window.history.state, tenantId, current.page, current.backStack, id ? { type: 'conversation', id } : null), '', window.location.href);
     }, [tenantId]);
@@ -155,8 +159,11 @@ export function AppShell() {
     } setMobile(false); };
     const openChannel = (id: string) => { if (busyRef.current)
         return; navigate('channels', { type: 'channel', id }); };
+    const openConversation = (id: string) => { if (!busyRef.current) navigate('messages', { type: 'conversation', id }); };
+    const openEmployee = (membershipId: string) => { if (!busyRef.current) { setMessageMembership(membershipId); navigate('messages'); if (page === 'messages') setSelectedConversation(''); } };
+    const openStructure = (target: 'departments' | 'teams', id: string) => { if (!busyRef.current) { if (target === 'departments') setDepartment(id); else setTeam(id); navigate(target); } };
     const back = () => { if (busyRef.current || backStack.length === 0)
-        return; window.history.back(); setInvitation(null); setNotice(''); setMutationError(''); };
+        return; if (backStack.at(-1) !== 'messages') setMessageMembership(''); window.history.back(); setInvitation(null); setNotice(''); setMutationError(''); };
     const signOut = () => { window.history.replaceState(mergeShellHistoryState(window.history.state, tenantId, 'home', [], null), '', shellPageHref(window.location.href, 'home')); setSelectedChannel(''); setSelectedConversation(''); void auth.signOut(); };
     const admin = !!data && isAdmin(data.self.role);
     const protectedPage = page === 'invitations' || page === 'audit';
@@ -180,6 +187,7 @@ export function AppShell() {
         {mutationError && <div className="mb-4"><Failure message={mutationError}/></div>}
         {busy && <div className="mb-4"><Loading>Saving to the server…</Loading></div>}
         {readError ? <Failure message={readError} retry={refresh}/> : !data ? <Loading>Loading verified workspace records…</Loading> : <fieldset disabled={busy} className="min-w-0 border-0 p-0">
+          <IncomingCalls data={data} onAccepted={id => { setSelectedMeeting(id); navigate('meetings'); }}/>
           {protectedPage && !admin ? <Empty>Your current role does not have access to this administration area.</Empty> : <>
             {page === 'home' && <Dashboard data={data} workspace={workspace} navigate={navigate} onChannel={openChannel}/>}
             {page === 'directory' && <Directory data={data} api={api} mutate={mutate} onInvitations={() => navigate('invitations')}/>}
@@ -188,9 +196,10 @@ export function AppShell() {
             {page === 'departments' && <Structure key="departments" kind="department" data={data} api={api} mutate={mutate} selected={department} onSelect={setDepartment}/>}
             {page === 'teams' && <Structure key="teams" kind="team" data={data} api={api} mutate={mutate} selected={team} onSelect={setTeam}/>}
             {page === 'channels' && <Channels data={data} api={api} mutate={mutate} selected={selectedChannel} onSelect={onChannelSelection} onAccessLost={channelAccessLost}/>}
-            {page === 'messages' && <MessagingWorkspace membershipId={data.self.membershipId} initialConversationId={selectedConversation || undefined} onSelectionChange={onConversationSelection} onManageChannels={() => navigate('channels')}/>}
+            {page === 'messages' && <MessagingWorkspace membershipId={data.self.membershipId} initialConversationId={selectedConversation || undefined} initialMembershipId={messageMembership || undefined} onSelectionChange={onConversationSelection} onManageChannels={() => navigate('channels')}/>}
             {page === 'audit' && admin && <Audit data={data} api={api} onAccessLost={adminAccessLost}/>}
-            {isPreviewPage(page) && <PreviewWorkspace page={page} data={data} workspace={workspace} navigate={navigate} onChannel={openChannel} onSwitchWorkspace={auth.openWorkspacePicker}/>}
+            {page === 'meetings' && <MeetingsWorkspace data={data} initialMeetingId={selectedMeeting}/>}
+            {page !== 'meetings' && isPreviewPage(page) && <PreviewWorkspace page={page} data={data} workspace={workspace} navigate={navigate} onChannel={openChannel} onSwitchWorkspace={auth.openWorkspacePicker} onConversation={openConversation} onEmployee={openEmployee} onStructure={openStructure}/>}
           </>}
         </fieldset>}
         <p className="mt-8 text-xs text-slate-400">MotionexAI Messenger · Organization administration · Server-authorized workspace data</p>

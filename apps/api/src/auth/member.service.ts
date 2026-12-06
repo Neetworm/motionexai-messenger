@@ -228,6 +228,8 @@ export class MemberService {
         select: { id: true, status: true },
       });
 
+      await retireMemberMedia(tx, actor.tenantId, membership.id);
+
       await this.audit.record(tx, authorized, 'member.suspended', membership.id, {
         role: membership.role,
       });
@@ -305,3 +307,4 @@ export class MemberService {
     };
   }
 }
+import { retireMemberMedia } from '../meetings/room-retirement';

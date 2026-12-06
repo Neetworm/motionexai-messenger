@@ -168,6 +168,17 @@ services:
     image: clamav/clamav:1.5.5_base-debian13-slim
     container_name: motionexai-clamav
     restart: unless-stopped
+    environment:
+      # Match the application’s 10 MiB hard upload cap and reject files whose
+      # contents cannot be fully scanned instead of reporting them as clean.
+      CLAMD_CONF_StreamMaxLength: "10485760"
+      CLAMD_CONF_MaxFileSize: "10485760"
+      CLAMD_CONF_MaxScanSize: "52428800"
+      CLAMD_CONF_MaxRecursion: "10"
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_CONF_AlertEncrypted: "yes"
+      CLAMD_CONF_AlertEncryptedArchive: "yes"
+      CLAMD_CONF_AlertEncryptedDoc: "yes"
     ports:
       - "127.0.0.1:${CLAMAV_PORT:-3310}:3310"
     volumes:
@@ -218,7 +229,7 @@ services:
       # env var in "<api_key>: <api_secret>" format. LiveKit does NOT expand
       # ${VAR} inside mounted config files, so we pass them here instead.
       # Credentials stay server-side and are never exposed to the frontend.
-      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-devkey}:${LIVEKIT_API_SECRET:-secret}"
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-devkey}: ${LIVEKIT_API_SECRET:-secret}"
     ports:
       # Signaling (WebSocket / RoomService HTTP API): TCP 7880.
       - "127.0.0.1:${LIVEKIT_PORT:-7880}:7880/tcp"

@@ -107,6 +107,7 @@ it('REST adapter maps actual list, directory, channel, resolve, history, sync, s
     if (url.pathname === '/v1/members') return response(members);
     if (url.pathname === '/v1/channels') return response([channel]);
     if (url.pathname.endsWith('/unread-counts')) return response([{ conversationId: direct.id, count: 2 }]);
+    if (url.pathname.endsWith('/mark-all-read')) return response({ cursors: [{ conversationId: direct.id, lastReadSequence: '4' }] });
     if (url.pathname.endsWith('/sync')) return response({ items: [message('4')], highWaterSequence: '4' });
     if (url.pathname.endsWith('/receipts')) return response({ conversationId: direct.id, lastDeliveredSequence: '4', lastReadSequence: '4' });
     if (url.pathname.endsWith('/messages')) return response(init?.method === 'POST' ? message('4', direct.id, self, 'same-id', 'hello') : [message('3')]);
@@ -120,11 +121,11 @@ it('REST adapter maps actual list, directory, channel, resolve, history, sync, s
     await api.resolveDirect(other); await api.resolveChannel(channel.channelId); await api.get(direct.id);
     assert.equal((await api.history(direct.id, '4'))[0].sequence, '3');
     await api.sync(direct.id, '3'); await api.send(direct.id, { clientMessageId: 'same-id', content: 'hello' });
-    await api.receipt(direct.id, { sequence: '4', state: 'read' }, async () => null); await api.unread();
-    assert.deepEqual(requests.map(x => x.path), ['/v1/messaging/conversations', '/v1/members', '/v1/channels', '/v1/messaging/unread-counts', '/v1/messaging/direct', '/v1/messaging/channels/channel-1/conversation', '/v1/messaging/conversations/direct-1', '/v1/messaging/conversations/direct-1/messages?limit=50&before=4', '/v1/messaging/conversations/direct-1/sync?after=3&limit=100', '/v1/messaging/conversations/direct-1/messages', '/v1/messaging/conversations/direct-1/receipts', '/v1/messaging/unread-counts']);
+    await api.receipt(direct.id, { sequence: '4', state: 'read' }, async () => null); await api.unread(); await api.markAllRead();
+    assert.deepEqual(requests.map(x => x.path), ['/v1/messaging/conversations', '/v1/members', '/v1/channels', '/v1/messaging/unread-counts', '/v1/messaging/direct', '/v1/messaging/channels/channel-1/conversation', '/v1/messaging/conversations/direct-1', '/v1/messaging/conversations/direct-1/messages?limit=50&before=4', '/v1/messaging/conversations/direct-1/sync?after=3&limit=100', '/v1/messaging/conversations/direct-1/messages', '/v1/messaging/conversations/direct-1/receipts', '/v1/messaging/unread-counts', '/v1/messaging/mark-all-read']);
     assert.deepEqual(requests[4].body, { membershipId: other }); assert.equal(requests[4].method, 'POST'); assert.equal(requests[5].method, 'POST');
     assert.deepEqual(requests[9].body, { clientMessageId: 'same-id', content: 'hello' }); assert.equal(requests[9].method, 'POST');
-    assert.deepEqual(requests[10].body, { sequence: '4', state: 'read' });
+    assert.deepEqual(requests[10].body, { sequence: '4', state: 'read' }); assert.equal(requests[12].method, 'POST');
   } finally { globalThis.fetch = original; }
 });
 it('propagates conversation-list failures after the backend listing correction is verified', async () => {
@@ -158,12 +159,12 @@ function fixture() {
     history: async (id, before) => rows.filter(m => m.conversationId === id && (!before || BigInt(m.sequence) < BigInt(before))).slice(-50),
     sync: async (id, after) => { syncCalls.push(after); const all = rows.filter(m => m.conversationId === id); return { items: all.filter(m => BigInt(m.sequence) > BigInt(after)).slice(0, 100), highWaterSequence: all.at(-1)?.sequence ?? '0' }; },
     send: async (id, body) => { sends.push({ ...body }); const existing = rows.find(m => m.clientMessageId === body.clientMessageId && m.senderMembershipId === self); if (existing) return existing; const m = message(String(rows.filter(m => m.conversationId === id).length + 1), id, self, body.clientMessageId, body.content); if (failSend) { if (commitBeforeFailure) rows.push(m); throw apiError(0); } rows.push(m); return m; },
-    receipt: async (id, body) => { receipts.push(body); if (BigInt(body.sequence) > BigInt(delivery)) delivery = body.sequence; if (body.state === 'read') { read = body.sequence; unread = 0; } return { conversationId: id, lastDeliveredSequence: delivery, lastReadSequence: read }; }, unread: async () => list.map(c => ({ conversationId: c.id, count: unread })),
+    receipt: async (id, body) => { receipts.push(body); if (BigInt(body.sequence) > BigInt(delivery)) delivery = body.sequence; if (body.state === 'read') { read = body.sequence; unread = 0; } return { conversationId: id, lastDeliveredSequence: delivery, lastReadSequence: read }; }, unread: async () => list.map(c => ({ conversationId: c.id, count: unread })), markAllRead: async () => { read = rows.at(-1)?.sequence ?? '0'; unread = 0; return { cursors: list.map(c => ({ conversationId: c.id, lastReadSequence: read })) }; },
   };
   let closed = 0;
   const realtime: ConstructorParameters<typeof MessagingStore>[1] = { useToken: async t => { tokens.push(t); }, reconcile: async ids => { subscriptions.push([...ids]); }, reconnect: () => undefined, receipt: async () => null, close: () => { closed++; } };
   const store = new MessagingStore(api, realtime, self, () => undefined, () => 'stable-client-uuid');
-  return { store, api, rows: (next: MessageView[]) => { rows = next; }, setList: (next: ConversationView[]) => { list = next; }, setPeople: (next: MemberProfile[]) => { people = next; }, setToken: (next: string) => { token = next; }, fail: (value: boolean, commit = false) => { failSend = value; commitBeforeFailure = commit; }, sends, gets, syncCalls, receipts, tokens, subscriptions, closed: () => closed };
+  return { store, api, rows: (next: MessageView[]) => { rows = next; }, setList: (next: ConversationView[]) => { list = next; }, setPeople: (next: MemberProfile[]) => { people = next; }, setToken: (next: string) => { token = next; }, setUnread: (next: number) => { unread = next; }, fail: (value: boolean, commit = false) => { failSend = value; commitBeforeFailure = commit; }, sends, gets, syncCalls, receipts, tokens, subscriptions, closed: () => closed };
 }
 async function openDirect(f: ReturnType<typeof fixture>) { f.store.start(); await until(() => f.store.snapshot.phase === 'ready'); f.store.direct(other); await until(() => f.store.snapshot.historyReady && !f.store.snapshot.busy); }
 it('store loads latest 50, paginates older history and catches up across multiple sync pages', async () => {
@@ -175,6 +176,20 @@ it('store loads latest 50, paginates older history and catches up across multipl
     assert.deepEqual(f.store.snapshot.messages.map(x => x.sequence), Array.from({ length: 265 }, (_, i) => String(i + 1))); assert.ok(f.syncCalls.includes('160')); assert.ok(f.syncCalls.includes('260'));
     assert.equal(f.receipts.some(r => r.state === 'read'), false); assert.ok(f.receipts.some(r => r.state === 'delivered' && r.sequence === '265'));
     f.store.markRead(); await until(() => !f.store.snapshot.busy && f.store.snapshot.ownRead === '265'); assert.equal(f.store.snapshot.unread[direct.id], 0);
+  } finally { f.store.stop(); }
+});
+it('marks every authorized conversation read at its returned high-water and keeps later arrivals unread', async () => {
+  const f = fixture(); f.rows([message('1'), message('2')]); f.setUnread(3);
+  try {
+    await openDirect(f);
+    f.api.markAllRead = async () => {
+      const snapshot = [{ conversationId: direct.id, lastReadSequence: '2' }, { conversationId: channelConversation.id, lastReadSequence: '7' }];
+      f.rows([message('1'), message('2'), message('3')]); f.setUnread(1);
+      return { cursors: snapshot };
+    };
+    f.store.markAllRead(); await until(() => !f.store.snapshot.busy && f.store.snapshot.ownRead === '2');
+    assert.equal(f.store.snapshot.unread[direct.id], 1);
+    assert.equal(f.store.snapshot.ownRead, '2');
   } finally { f.store.stop(); }
 });
 it('direct conversation identity survives empty history and an outgoing-only thread', async () => {

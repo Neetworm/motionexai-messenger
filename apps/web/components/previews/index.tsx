@@ -7,7 +7,9 @@ import { NotificationsPreview } from './notifications';
 import { SettingsPreview } from './settings';
 import { DesktopPreview } from './desktop';
 import { FilesPreview } from './files';
+import { FilesWorkspace } from '@/components/files/files-workspace';
 import { SearchPreview } from './search';
+import { SearchWorkspace } from '@/components/search/search-workspace';
 import { PreviewNotice } from './common';
 import type { SearchTarget } from './search-model';
 
@@ -26,6 +28,9 @@ export interface PreviewWorkspaceProps {
   navigate: (page: PreviewNavigation) => void;
   onChannel: (id: string) => void;
   onSwitchWorkspace: () => void;
+  onConversation: (id: string) => void;
+  onEmployee: (id: string) => void;
+  onStructure: (page: 'departments' | 'teams', id: string) => void;
 }
 
 /** Mount inside the existing verified shell data branch. No auth or API changes. */
@@ -35,13 +40,13 @@ export function PreviewWorkspace(props: PreviewWorkspaceProps) {
   // Key on identity, workspace, role and page to discard all local rehearsal state.
   return <PreviewContent key={`${data.self.userId}:${workspace.tenantId}:${data.self.role}:${page}`} {...props}/>;
 }
-function PreviewContent({ page, data, workspace, navigate, onChannel, onSwitchWorkspace }: PreviewWorkspaceProps) {
+function PreviewContent({ page, data, workspace, navigate, onChannel, onSwitchWorkspace, onConversation, onEmployee, onStructure }: PreviewWorkspaceProps) {
   switch (page) {
     case 'meetings': return <MeetingsPreview/>;
     case 'notifications': return <NotificationsPreview onSettings={() => navigate('settings')}/>;
     case 'settings': return <SettingsPreview self={data.self} workspace={workspace} onSwitchWorkspace={onSwitchWorkspace}/>;
     case 'desktop': return <DesktopPreview onMessages={() => navigate('messages')}/>;
-    case 'files': return <FilesPreview/>;
-    case 'search': return <SearchPreview data={data} tenantId={workspace.tenantId} onNavigate={navigate} onChannel={onChannel}/>;
+    case 'files': return <FilesWorkspace/>;
+    case 'search': return <SearchWorkspace selfMembershipId={data.self.membershipId} onNavigate={navigate} onChannel={onChannel} onConversation={onConversation} onEmployee={onEmployee} onStructure={onStructure}/>;
   }
 }

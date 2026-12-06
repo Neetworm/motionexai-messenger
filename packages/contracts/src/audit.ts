@@ -8,6 +8,10 @@ import { API_BASE_PATH } from './version';
 
 /** Audit action values for O-02 and O-03 mutations. */
 export const AuditAction = {
+  MeetingCreated: 'meeting.created',
+  MeetingEnded: 'meeting.ended',
+  MeetingParticipantRemoved: 'meeting.participant_removed',
+  MeetingResponseChanged: 'meeting.response_changed',
   // O-02
   MemberRoleChanged: 'member.role_changed',
   MemberSuspended: 'member.suspended',

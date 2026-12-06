@@ -1,0 +1,8 @@
+# Merge these values into the API's existing local environment (do not replace it).
+# Key and secret must match the configured isolated LiveKit server.
+LIVEKIT_API_KEY=<configured-server-key>
+LIVEKIT_API_SECRET=<configured-server-secret>
+LIVEKIT_SERVER_URL=http://127.0.0.1:7880
+LIVEKIT_PUBLIC_URL=ws://127.0.0.1:7880
+# The Compose .env must use the same LIVEKIT_API_KEY and LIVEKIT_API_SECRET.
+# Do not put these values in NEXT_PUBLIC_* or commit actual secrets.

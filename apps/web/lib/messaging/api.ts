@@ -56,6 +56,7 @@ export class MessagingApi {
   }
   send(id: string, body: SendMessageRequest, signal?: AbortSignal) { return this.withClient(async c => (await c.sendMessage(id, body)).data, signal); }
   unread(signal?: AbortSignal) { return this.withClient(async c => (await c.getUnreadCounts()).data, signal); }
+  markAllRead(signal?: AbortSignal) { return this.withClient(async c => (await c.request<{ cursors: { conversationId: string; lastReadSequence: string }[] }>('/messaging/mark-all-read', { method: 'POST' })).data, signal); }
   receipt(id: string, body: ReceiptRequest, socketReceipt: SocketReceipt, signal?: AbortSignal): Promise<ReceiptView> {
     return this.withClient(async (c, token) => {
       const result = await socketReceipt(token, id, body);

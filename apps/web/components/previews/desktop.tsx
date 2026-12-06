@@ -1,31 +1,11 @@
 'use client';
-
 import { useEffect, useState } from 'react';
-import { Monitor, Bell, ShieldCheck, PanelTop, RefreshCw, Link2, Download, ArrowRight } from 'lucide-react';
-import { Button, Panel, PreviewHeading, PreviewBadge, PreviewNotice } from './common';
-
-const capabilities = [
-  { icon: PanelTop, title: 'System tray', detail: 'Open and minimize the workspace from the system tray.' },
-  { icon: Bell, title: 'Native notifications', detail: 'Receive operating-system alerts with safe message previews.' },
-  { icon: Link2, title: 'Deep links', detail: 'Open an authorized conversation directly from an alert.' },
-  { icon: RefreshCw, title: 'Secure updates', detail: 'Deliver reviewed and signed desktop application releases.' },
-  { icon: ShieldCheck, title: 'Managed device access', detail: 'Enforce organization-controlled device and session policies.' },
-  { icon: Monitor, title: 'Native media controls', detail: 'Support desktop-specific meeting and screen-share integration.' },
-];
-
-function readEnvironment() {
-  const bridge = (window as Window & { electronAPI?: unknown }).electronAPI;
-  // Only a capability hint. The bridge may be absent or a stub; never invoke it.
-  return bridge && typeof bridge === 'object' ? 'Desktop bridge exposed · native capabilities unverified' : 'Browser view · desktop bridge not detected';
-}
-
-export function DesktopPreview({ onMessages }: { onMessages: () => void }) {
-  const [environment, setEnvironment] = useState('Checking environment…');
-  const check = () => setEnvironment(readEnvironment());
-  useEffect(() => { setEnvironment(readEnvironment()); }, []);
-  return <div className="space-y-5"><PreviewHeading title="MotionexAI for desktop" detail="A dedicated desktop experience for organization-controlled collaboration."/>
-    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><div className="bg-gradient-to-br from-slate-900 via-blue-950 to-indigo-900 p-6 text-white sm:p-10"><span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/15 bg-white/10"><Monitor className="h-7 w-7"/></span><h2 className="mt-5 text-2xl font-semibold tracking-tight">Your workspace, one click away.</h2><p className="mt-2 max-w-xl text-sm leading-6 text-blue-100">Explore the planned Windows desktop experience. The Electron shell belongs to the broader roadmap; distribution is deferred from the current web pilot.</p><span aria-live="polite" className="mt-5 inline-flex rounded-full border border-white/20 bg-white/10 px-3 py-2 text-xs">{environment}</span><div className="mt-5 flex flex-wrap gap-2"><button type="button" onClick={check} className="rounded-xl border border-white/25 px-4 py-2 text-xs font-semibold hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300">Recheck environment</button><button type="button" disabled className="inline-flex items-center gap-2 rounded-xl border border-white/20 px-4 py-2 text-xs font-semibold opacity-50"><Download className="h-4 w-4"/>Installer · Coming soon</button></div></div>
-      <div className="grid gap-px bg-slate-100 sm:grid-cols-2">{capabilities.map(c => <div key={c.title} className="flex items-start gap-3 bg-white p-5"><span className="rounded-xl bg-blue-50 p-2.5 text-blue-600"><c.icon className="h-5 w-5"/></span><div className="min-w-0 flex-1"><h3 className="text-sm font-semibold">{c.title}</h3><p className="mt-1 text-xs leading-5 text-slate-500">{c.detail}</p><div className="mt-2"><PreviewBadge>Coming soon</PreviewBadge></div></div></div>)}</div></section>
-    <PreviewNotice>Detecting a bridge does not establish that tray, notifications, installers or native security controls work. This screen does not invoke native APIs.</PreviewNotice><Panel title="Continue in the web pilot" detail="Your existing authenticated messaging experience remains available."><Button type="button" onClick={onMessages}>Open messages <ArrowRight className="h-4 w-4"/></Button></Panel>
-  </div>;
+import { Monitor, Bell, ShieldCheck, RefreshCw, ArrowRight } from 'lucide-react';
+import { getDesktopBridge, type DesktopStatus } from '@/lib/desktop-bridge';
+import { Button, Panel, PreviewHeading, PreviewNotice } from './common';
+export function DesktopPreview({onMessages}:{onMessages:()=>void}){
+ const [status,setStatus]=useState<DesktopStatus|null>(null),[environment,setEnvironment]=useState('Checking environment…'),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+ useEffect(()=>{let live=true;const refresh=async()=>{const bridge=getDesktopBridge();if(!bridge){if(live)setEnvironment('Browser view · desktop app not connected');return;}try{const value=await bridge.status();if(live){setStatus(value);setEnvironment('Native Windows desktop bridge connected');}}catch{if(live){setStatus(null);setEnvironment('Desktop bridge unavailable');}}};void refresh();const timer=setInterval(()=>void refresh(),15000);return()=>{live=false;clearInterval(timer);};},[]);
+ const test=async()=>{const bridge=getDesktopBridge();if(!bridge||busy)return;setBusy(true);setNotice('');try{setNotice(await bridge.testNotification()?'The OS reported a displayed test notification.':'The native notification was unavailable or rate limited.');}catch{setNotice('Native notification test failed.');}finally{setBusy(false);}};
+ return <div className="space-y-5"><PreviewHeading title="MotionexAI for desktop" detail="Your existing authenticated workspace, with a secure native shell."/><section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"><div className="bg-gradient-to-br from-slate-900 via-blue-950 to-indigo-900 p-6 text-white sm:p-10"><Monitor className="h-9 w-9"/><h2 className="mt-5 text-2xl font-semibold">Your workspace, one click away.</h2><p className="mt-2 text-sm text-blue-100">{environment}</p>{status&&<p className="mt-3 text-xs text-blue-100">Version {status.version} · Electron {status.electron} · {status.packaged?'Packaged':'Development'}</p>}</div><div className="grid gap-px bg-slate-100 sm:grid-cols-2"><div className="bg-white p-5"><Bell className="h-5 w-5 text-blue-600"/><h3 className="mt-2 font-semibold">Native notification test</h3><p className="my-2 text-sm text-slate-500">{status?.notificationsSupported?'OS reports notification support.':'Native support not detected.'}</p><Button type="button" disabled={!status?.notificationsSupported||busy} onClick={()=>void test()}>{busy?'Testing…':'Send test notification'}</Button><p aria-live="polite" className="mt-2 text-xs text-slate-500">{notice}</p></div><div className="bg-white p-5"><RefreshCw className="h-5 w-5 text-blue-600"/><h3 className="mt-2 font-semibold">API connectivity</h3><p className="mt-2 text-sm text-slate-500">{status?.apiReachable===true?'Health endpoint reachable':status?.apiReachable===false?'API unavailable':'Not checked'}. This is not a full service-health test.</p></div><div className="bg-white p-5"><Monitor className="h-5 w-5 text-blue-600"/><h3 className="mt-2 font-semibold">Window and tray</h3><p className="mt-2 text-sm text-slate-500">Use the desktop tray or application menu to restore, retry, or quit. Launch at sign-in is available in packaged Windows builds.</p></div><div className="bg-white p-5"><ShieldCheck className="h-5 w-5 text-blue-600"/><h3 className="mt-2 font-semibold">Distribution</h3><p className="mt-2 text-sm text-slate-500">Code signing, automatic updates and managed-device policy are pending production work.</p></div></div></section><PreviewNotice>Persistent incoming-message native notifications are not connected. The desktop shell requires the web, API and identity services to be running.</PreviewNotice><Panel title="Continue to your workspace" detail="The same conversation system is used in the browser and desktop app."><Button type="button" onClick={onMessages}>Open messages <ArrowRight className="h-4 w-4"/></Button></Panel></div>;
 }
