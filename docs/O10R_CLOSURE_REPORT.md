@@ -1,4 +1,4 @@
-﻿# O-10R Focused Functional Closure
+# O-10R Focused Functional Closure
 
 Updated 7 December 2026.
 
@@ -80,7 +80,7 @@ The focused R-048, R-050 and R-058 implementations above were preserved. This se
 ### Windows packaging, checkpoint and archive
 
 - Inspected the desktop dependency graph: electron-builder/app-builder-lib 26.18.0 resolve `tar@7.5.24` directly and through `@electron/rebuild`/`node-gyp`. No global tar override was added. The Windows unpacked packaging command `pnpm.cmd --filter @motionexai/desktop exec electron-builder --win --x64 --dir --publish never` completed with **exit 0**, producing `apps/desktop/release/win-unpacked`. Native dependency rebuild and Electron extraction completed; code signing was skipped because no certificate is configured. This verifies unpacked packaging only, not the NSIS installer or a signed release.
-- Full local Git checkpoint and sanitized review archive results will be recorded here after creation. Neither operation pushes to a remote.
+- A local-only checkpoint was created at implementation commit `b774eeb8004d9b3df20927ea68dfb687e672f936` (101 files); unrelated deleted documentation images and existing ZIP/recovery artifacts were excluded. The sanitized review archive is `.o10_recovery/O10R_delta_review.zip` and contains a binary Git patch, a commit/file SHA-256 manifest and checksums. The archive was expanded and verified against committed file hashes. A subsequent documentation-only commit records these archive details. No remote was contacted.
 
 ### Exact verification limitations
 
