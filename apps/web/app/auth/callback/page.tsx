@@ -5,7 +5,14 @@
  * the authorization-code-with-PKCE flow. Validates the state + code, exchanges
  * the code for tokens, and exchanges the OIDC token for a MotionexAI session.
  *
- * On success redirects to `/`; on failure shows an inline error.
+ * React Strict Mode is enabled. In development, Strict Mode mounts effects
+ * twice (mount → cleanup → mount). The provider exposes a single-flight
+ * `handleCallback` promise so the authorization code is exchanged exactly once
+ * regardless of how many times the effect runs. The currently-mounted effect
+ * awaits that shared promise and receives its result.
+ *
+ * On success redirects to `/`; on failure shows an inline, actionable error.
+ * Authorization codes, tokens and PKCE verifiers are never logged.
  */
 import * as React from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -17,36 +24,20 @@ export default function OidcCallbackPage() {
   const router = useRouter();
   const params = useSearchParams();
   const { handleCallback } = useAuth();
-  const startedRef = React.useRef(false);
 
   const [status, setStatus] = React.useState<'working' | 'error'>('working');
   const [error, setError] = React.useState<string | null>(null);
 
+  const code = params.get('code');
+  const state = params.get('state');
+  const errorParam = params.get('error');
+
   React.useEffect(() => {
-    if (startedRef.current) return;
-    startedRef.current = true;
-
     let cancelled = false;
-    const code = params.get('code');
-    const state = params.get('state');
-    const errorParam = params.get('error');
-
     const run = async () => {
-      if (errorParam) {
-        if (!cancelled) {
-          setStatus('error');
-          setError(`Keycloak returned an error: ${errorParam}`);
-        }
-        return;
-      }
-      if (!code || !state) {
-        if (!cancelled) {
-          setStatus('error');
-          setError('Missing authorization code or state in the callback URL.');
-        }
-        return;
-      }
       try {
+        if (errorParam) throw new Error('Keycloak sign-in failed. Please sign in again.');
+        if (!code || !state) throw new Error('Missing authorization code or state. Please sign in again.');
         await handleCallback({ code, state });
         if (!cancelled) router.replace('/');
       } catch (err) {
@@ -57,11 +48,8 @@ export default function OidcCallbackPage() {
       }
     };
     void run();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    return () => { cancelled = true; };
+  }, [code, state, errorParam, handleCallback, router]);
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -78,7 +66,7 @@ export default function OidcCallbackPage() {
               <p className="font-semibold">Sign-in failed</p>
               <p className="mt-1 text-sm text-muted-foreground">{error}</p>
             </div>
-            <Button onClick={() => router.replace('/')}>Back to sign in</Button>
+            <Button onClick={() => window.location.replace('/')}>Back to sign in</Button>
           </div>
         )}
       </div>

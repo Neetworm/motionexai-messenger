@@ -43,7 +43,17 @@ model Organization {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  memberships Membership[]
+  memberships  Membership[]
+  invitations  Invitation[]
+  auditEvents  AuditEvent[]
+  departments  Department[]
+  teams        Team[]
+  channels     Channel[]
+  departmentMembers DepartmentMember[]
+  departmentManagers DepartmentManager[]
+  teamMembers TeamMember[]
+  teamManagers TeamManager[]
+  channelMembers ChannelMember[]
 
   @@map("organizations")
 }
@@ -55,13 +65,18 @@ model User {
   id           String   @id @default(uuid()) @db.Uuid
   keycloakSub  String   @unique @map("keycloak_sub") @db.VarChar(255)
   email        String?  @db.VarChar(320)
+  /// Whether the email has been verified by Keycloak (OIDC `email_verified`).
+  emailVerified Boolean @default(false) @map("email_verified")
   displayName  String   @map("display_name") @db.VarChar(200)
   status       String   @default("active") @db.VarChar(32)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  memberships Membership[]
-  sessions    Session[]
+  memberships  Membership[]
+  sessions      Session[]
+  invitations   Invitation[] @relation("InvitationInviter")
+  auditEvents   AuditEvent[]
+  createdChannels Channel[]
 
   @@map("users")
 }
@@ -115,9 +130,262 @@ model Membership {
   tenant   Organization @relation(fields: [tenantId], references: [id])
   user     User         @relation(fields: [userId], references: [id])
 
+  departmentMembers DepartmentMember[]
+  departmentManagers DepartmentManager[]
+  teamMembers TeamMember[]
+  teamManagers TeamManager[]
+  channelMembers ChannelMember[]
+
+  @@unique([tenantId, id], name: "uq_membership_tenant_id", map: "uq_membership_tenant_id")
   /// A user may hold at most one membership per tenant.
   @@unique([tenantId, userId], name: "uq_membership_tenant_user")
   @@index([userId], name: "ix_membership_user_id")
   @@index([tenantId, status], name: "ix_membership_tenant_status")
   @@map("memberships")
+}
+
+/// Tenant-scoped invitation record (O-02).
+///
+/// TENANT-OWNED TABLE: protected by Row Level Security (ENABLE + FORCE).
+/// Only the secure token hash is persisted; raw tokens are never stored.
+/// Invitations are organization-specific, expiring, and single-use.
+model Invitation {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  /** Normalized target email address. */
+  email     String   @map("email") @db.VarChar(320)
+  /** Role to grant on acceptance. Never owner. */
+  role      String   @db.VarChar(64)
+  /** Secure hash of the invitation token (SHA-256 hex). */
+  tokenHash String   @unique(map: "uq_invitation_token_hash") @map("token_hash") @db.VarChar(64)
+  status    String   @default("pending") @db.VarChar(32)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  /// The member who created the invitation (global users table).
+  inviterUserId String @map("inviter_user_id") @db.Uuid
+  inviter       User   @relation("InvitationInviter", fields: [inviterUserId], references: [id])
+
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, tokenHash], name: "uq_invitation_tenant_token")
+  @@index([tenantId, status], name: "ix_invitation_tenant_status")
+  @@index([tenantId, email], name: "ix_invitation_tenant_email")
+  @@map("invitations")
+}
+
+/// Persistent security audit events (O-02).
+///
+/// TENANT-OWNED TABLE: protected by Row Level Security (ENABLE + FORCE).
+/// Records member role changes, suspensions, reactivations, and invitation
+/// lifecycle events. Never includes credentials or invitation secrets.
+model AuditEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  actorUserId String @map("actor_user_id") @db.Uuid
+  action    String   @db.VarChar(64)
+  targetId  String   @map("target_id") @db.VarChar(64)
+  metadata  String?  @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  actor  User         @relation(fields: [actorUserId], references: [id])
+
+  @@index([tenantId, action], name: "ix_audit_tenant_action")
+  @@index([tenantId, createdAt], name: "ix_audit_tenant_created")
+  @@map("audit_events")
+}
+
+/// Tenant-owned department (O-03).
+///
+/// TENANT-OWNED TABLE: protected by Row Level Security (ENABLE + FORCE).
+/// Departments are organizational units within a tenant. Managers are scoped
+/// to explicitly assigned departments; a tenant-level manager role grants no
+/// automatic authority over every department.
+model Department {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  name        String   @db.VarChar(200)
+  description String?  @db.VarChar(500)
+  status      String   @default("active") @db.VarChar(32)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  channels Channel[]
+  teams    Team[]
+  members DepartmentMember[]
+  managers DepartmentManager[]
+
+  @@unique([tenantId, id], map: "uq_department_tenant_id")
+  @@unique([tenantId, name], name: "uq_department_tenant_name", map: "uq_department_tenant_name")
+  @@index([tenantId, status], map: "ix_department_tenant_status")
+  @@map("departments")
+}
+
+/// A department manager assignment (O-03).
+///
+/// TENANT-OWNED TABLE: protected by Row Level Security.
+/// Records which organization member manages a specific department.
+/// A team manager assignment must not elevate the user's tenant-level role.
+model DepartmentManager {
+  id           String @id @default(uuid()) @db.Uuid
+  departmentId String @map("department_id") @db.Uuid
+  tenantId     String @map("tenant_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "department_managers_tenant_id_fkey")
+  department Department @relation(fields: [tenantId, departmentId], references: [tenantId, id], onDelete: Cascade, map: "department_managers_department_id_fkey")
+  membership Membership @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade, map: "department_managers_membership_fkey")
+
+  @@unique([departmentId, membershipId], name: "uq_dept_mgr_dept_membership", map: "uq_dept_mgr_dept_membership")
+  @@index([tenantId, membershipId], map: "ix_dept_mgr_tenant_membership")
+  @@map("department_managers")
+}
+
+/// A department member assignment (O-03).
+///
+/// TENANT-OWNED TABLE: protected by Row Level Security.
+/// Records which organization members belong to a department.
+model DepartmentMember {
+  id           String @id @default(uuid()) @db.Uuid
+  departmentId String @map("department_id") @db.Uuid
+  tenantId     String @map("tenant_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "department_members_tenant_id_fkey")
+  department Department @relation(fields: [tenantId, departmentId], references: [tenantId, id], onDelete: Cascade, map: "department_members_department_id_fkey")
+  membership Membership @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade, map: "department_members_membership_fkey")
+
+  @@unique([departmentId, membershipId], name: "uq_dept_mem_dept_membership", map: "uq_dept_mem_dept_membership")
+  @@index([tenantId, membershipId], map: "ix_dept_mem_tenant_membership")
+  @@map("department_members")
+}
+
+/// Tenant-owned team within a department (O-03).
+///
+/// TENANT-OWNED TABLE: protected by Row Level Security (ENABLE + FORCE).
+/// A team belongs to a department within the same tenant.
+model Team {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  departmentId   String   @map("department_id") @db.Uuid
+  name           String   @db.VarChar(200)
+  description    String?  @db.VarChar(500)
+  status         String   @default("active") @db.VarChar(32)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant      Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  department  Department   @relation(fields: [tenantId, departmentId], references: [tenantId, id], onDelete: Cascade, map: "teams_department_id_fkey")
+  channels    Channel[]
+  members TeamMember[]
+  managers TeamManager[]
+  @@unique([tenantId, departmentId, id], map: "uq_team_tenant_department_id")
+
+  @@unique([tenantId, id], map: "uq_team_tenant_id")
+  @@unique([tenantId, departmentId, name], name: "uq_team_tenant_dept_name", map: "uq_team_tenant_dept_name")
+  @@index([tenantId, status], map: "ix_team_tenant_status")
+  @@map("teams")
+}
+
+/// A team manager assignment (O-03).
+///
+/// TENANT-OWNED TABLE: protected by Row Level Security.
+model TeamManager {
+  id       String @id @default(uuid()) @db.Uuid
+  teamId   String @map("team_id") @db.Uuid
+  tenantId String @map("tenant_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "team_managers_tenant_id_fkey")
+  team Team @relation(fields: [tenantId, teamId], references: [tenantId, id], onDelete: Cascade, map: "team_managers_team_id_fkey")
+  membership Membership @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade, map: "team_managers_membership_fkey")
+
+  @@unique([teamId, membershipId], name: "uq_team_mgr_team_membership", map: "uq_team_mgr_team_membership")
+  @@index([tenantId, membershipId], map: "ix_team_mgr_tenant_membership")
+  @@map("team_managers")
+}
+
+/// A team member assignment (O-03).
+///
+/// TENANT-OWNED TABLE: protected by Row Level Security.
+model TeamMember {
+  id       String @id @default(uuid()) @db.Uuid
+  teamId   String @map("team_id") @db.Uuid
+  tenantId String @map("tenant_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "team_members_tenant_id_fkey")
+  team Team @relation(fields: [tenantId, teamId], references: [tenantId, id], onDelete: Cascade, map: "team_members_team_id_fkey")
+  membership Membership @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade, map: "team_members_membership_fkey")
+
+  @@unique([teamId, membershipId], name: "uq_team_mem_team_membership", map: "uq_team_mem_team_membership")
+  @@index([tenantId, membershipId], map: "ix_team_mem_tenant_membership")
+  @@map("team_members")
+}
+
+/// Tenant-owned communication channel (O-03).
+///
+/// TENANT-OWNED TABLE: protected by Row Level Security (ENABLE + FORCE).
+/// Channels can be organization-wide, department-scoped, or team-scoped.
+/// Private channels require explicit membership; no organization role
+/// automatically grants access to private channel content.
+model Channel {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  name           String   @db.VarChar(200)
+  description    String?  @db.VarChar(500)
+  visibility     String   @default("public") @db.VarChar(16)
+  /// Null = organization-wide channel.
+  departmentId   String?  @map("department_id") @db.Uuid
+  /// Null = not team-scoped. Must be within the same tenant and (if both set) the same department.
+  teamId         String?  @map("team_id") @db.Uuid
+  /// True for the default General channel. Protected from generic archiving.
+  isDefault      Boolean  @default(false) @map("is_default")
+  status         String   @default("active") @db.VarChar(32)
+  createdBy      String?  @map("created_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant      Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  department  Department?  @relation(fields: [tenantId, departmentId], references: [tenantId, id], onDelete: NoAction, map: "channels_department_id_fkey")
+  team        Team?        @relation(fields: [tenantId, departmentId, teamId], references: [tenantId, departmentId, id], onDelete: NoAction, map: "channels_team_id_fkey")
+  creator User? @relation(fields: [createdBy], references: [id], onDelete: NoAction, map: "channels_created_by_fkey")
+  channelMembers ChannelMember[]
+
+  @@unique([tenantId, id], map: "uq_channel_tenant_id")
+  // Partial unique default index and General invariants are enforced in SQL.
+  // Names are labels, not identifiers; hidden channel names cannot cause collisions.
+  @@index([tenantId, status], map: "ix_channel_tenant_status")
+  @@index([tenantId, visibility], map: "ix_channel_tenant_visibility")
+  @@map("channels")
+}
+
+/// A channel member assignment (O-03).
+///
+/// TENANT-OWNED TABLE: protected by Row Level Security.
+/// Records which organization members are authorized to access a channel.
+/// Private channels require explicit membership; public channels may auto-join
+/// but still record membership for access tracking.
+model ChannelMember {
+  id           String @id @default(uuid()) @db.Uuid
+  channelId    String @map("channel_id") @db.Uuid
+  tenantId     String @map("tenant_id") @db.Uuid
+  membershipId String @map("membership_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+
+  tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "channel_members_tenant_id_fkey")
+  channel Channel @relation(fields: [tenantId, channelId], references: [tenantId, id], onDelete: Cascade, map: "channel_members_channel_id_fkey")
+  membership Membership @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade, map: "channel_members_membership_fkey")
+
+  @@unique([channelId, membershipId], name: "uq_channel_mem_channel_membership", map: "uq_channel_mem_channel_membership")
+  @@index([tenantId, membershipId], map: "ix_channel_mem_tenant_membership")
+  @@map("channel_members")
 }

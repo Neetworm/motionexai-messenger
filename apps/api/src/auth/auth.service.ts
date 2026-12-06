@@ -37,6 +37,7 @@ function toIdentity(user: User): AuthenticatedIdentity {
     userId: user.id,
     keycloakSub: user.keycloakSub,
     email: user.email,
+    emailVerified: user.emailVerified,
     displayName: user.displayName,
   };
 }

@@ -1,30 +1,28 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from '@nestjs/common';
+import type { Request, Response, NextFunction } from 'express';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
 import { loadApiConfig } from '@motionexai/config';
 
-/**
- * API bootstrap.
- *
- * Loads and validates configuration before starting the HTTP server. The
- * global exception filter provides centralized error handling so every route
- * returns a consistent error shape.
- */
+/** API bootstrap. Keep private API responses out of browser/proxy caches. */
 async function bootstrap(): Promise<void> {
   const config = loadApiConfig();
   const app = await NestFactory.create(AppModule, { cors: true });
 
+  // Disable Express-generated ETags for this private REST API. A cached 304
+  // must not stand in for a fresh identity or tenant verification response.
+  app.getHttpAdapter().getInstance().disable('etag');
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(new LoggingInterceptor());
-
-  // All REST routes are served under the versioned /v1 contract.
   app.setGlobalPrefix('v1');
-
   app.enableShutdownHooks();
-
   await app.listen(config.api.port);
   const logger = new Logger('Bootstrap');
   logger.log(`MotionexAI Messenger API listening on port ${config.api.port}`);

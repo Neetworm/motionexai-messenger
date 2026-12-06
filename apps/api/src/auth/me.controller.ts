@@ -21,14 +21,15 @@ export class MeController {
   async me(@Req() req: AuthedRequest): Promise<MeResponse> {
     const auth = req.auth!;
     const user = await this.identity.findById(auth.userId);
-    return {
-      identity: {
-        userId: auth.userId,
-        keycloakSub: auth.keycloakSub,
-        email: user?.email ?? null,
-        displayName: user?.displayName ?? auth.keycloakSub,
-      },
-      tenantId: auth.tenantId,
-    };
+      return {
+        identity: {
+          userId: auth.userId,
+          keycloakSub: auth.keycloakSub,
+          email: user?.email ?? null,
+          emailVerified: user?.emailVerified ?? false,
+          displayName: user?.displayName ?? auth.keycloakSub,
+        },
+        tenantId: auth.tenantId,
+      };
   }
 }

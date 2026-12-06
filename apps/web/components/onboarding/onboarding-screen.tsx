@@ -2,14 +2,16 @@
 
 /**
  * Workspace onboarding screen — shown after authentication when the user has
- * no active workspace. Handles two cases:
- *   - Existing workspaces: a selection experience.
- *   - No workspaces: a polished create-workspace form (POST /v1/tenants).
+ * no active workspace. Handles three cases:
+ *   - Zero workspaces: a polished create-workspace form (POST /v1/tenants).
+ *   - Existing workspaces: a selection experience + a "create new workspace"
+ *     action that reveals the creation form (form visibility is separate from
+ *     request loading state).
  *
  * The user cannot assign roles; the backend sets the creator as owner.
  */
 import * as React from 'react';
-import { Building2, Loader2, AlertCircle, Check, Plus } from 'lucide-react';
+import { Building2, Loader2, AlertCircle, Check, Plus, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth-provider';
 import {
   Button,
@@ -33,7 +35,9 @@ export function OnboardingScreen({
 }) {
   const { createWorkspace, switchWorkspace, identity, error, clearError } = useAuth();
 
-  const [creating, setCreating] = React.useState(false);
+  // Form visibility is separate from request loading state.
+  const [showCreateForm, setShowCreateForm] = React.useState(false);
+  const [submitting, setSubmitting] = React.useState(false);
   const [switchingId, setSwitchingId] = React.useState<string | null>(null);
   const [name, setName] = React.useState('');
   const [nameError, setNameError] = React.useState<string | null>(null);
@@ -48,36 +52,43 @@ export function OnboardingScreen({
   };
 
   const handleCreate = async () => {
+    if (submitting || switchingId) return;
     const validationError = validateName(name);
     if (validationError) {
       setNameError(validationError);
       return;
     }
     setNameError(null);
-    setCreating(true);
+    setSubmitting(true);
     clearError();
     try {
-      const created = await createWorkspace(name.trim());
-      // createWorkspace updates the auth state, which re-renders the shell.
-      void created;
+      // createWorkspace creates the org, switches to it, verifies the
+      // tenant-bound session, and updates auth state — which re-renders the
+      // shell away from this screen.
+      await createWorkspace(name.trim());
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not create workspace.';
-      clearError();
       setNameError(message);
     } finally {
-      setCreating(false);
+      setSubmitting(false);
     }
   };
 
   const handleSwitch = async (w: WorkspaceSummary) => {
+    if (submitting || switchingId) return;
     setSwitchingId(w.tenantId);
     clearError();
     try {
       await switchWorkspace(w.tenantId);
-    } catch (err) {
-      clearError();
+    } catch {
       setSwitchingId(null);
     }
+  };
+
+  const handleCancelCreate = () => {
+    setShowCreateForm(false);
+    setName('');
+    setNameError(null);
   };
 
   return (
@@ -89,7 +100,9 @@ export function OnboardingScreen({
             <Building2 className="h-5 w-5" />
           </span>
           <div>
-            <h1 className="text-xl font-semibold tracking-tight">{hasWorkspaces ? 'Choose a workspace' : 'Create your workspace'}</h1>
+            <h1 className="text-xl font-semibold tracking-tight">
+              {hasWorkspaces ? 'Choose a workspace' : 'Create your workspace'}
+            </h1>
             <p className="text-sm text-muted-foreground">
               {identity
                 ? `Welcome, ${identity.displayName}.`
@@ -105,7 +118,65 @@ export function OnboardingScreen({
           </div>
         ) : null}
 
-        {hasWorkspaces ? (
+        {/* Show the creation form when requested, or when there are no
+            workspaces yet. Form visibility is independent of submit state. */}
+        {showCreateForm || !hasWorkspaces ? (
+          <Card>
+            <CardHeader>
+              <div className="flex items-center justify-between">
+                <div>
+                  <CardTitle>Create a workspace</CardTitle>
+                  <CardDescription>
+                    Name your workspace to get started. You&apos;ll be set up as the owner.
+                  </CardDescription>
+                </div>
+                {hasWorkspaces ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelCreate}
+                    disabled={submitting}
+                    className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    aria-label="Close create form"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                ) : null}
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="workspace-name">Workspace name</Label>
+                <Input
+                  id="workspace-name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. MotionexAI Engineering"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleCreate();
+                  }}
+                  disabled={submitting}
+                  autoComplete="off"
+                />
+                {nameError ? (
+                  <p className="text-sm text-destructive">{nameError}</p>
+                ) : null}
+              </div>
+              <Button type="button" onClick={handleCreate} disabled={submitting} className="w-full">
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Creating…
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-4 w-4" />
+                    Create workspace
+                  </>
+                )}
+              </Button>
+            </CardContent>
+          </Card>
+        ) : (
           <Card>
             <CardHeader>
               <CardTitle>Your workspaces</CardTitle>
@@ -117,7 +188,7 @@ export function OnboardingScreen({
                   key={w.tenantId}
                   type="button"
                   onClick={() => void handleSwitch(w)}
-                  disabled={switchingId === w.tenantId}
+                  disabled={switchingId !== null || submitting}
                   className="flex w-full items-center gap-3 rounded-lg border border-border bg-background p-4 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-60"
                 >
                   <Avatar className="h-10 w-10">{getInitials(w.name)}</Avatar>
@@ -136,54 +207,13 @@ export function OnboardingScreen({
 
               <button
                 type="button"
-                onClick={() => setCreating(true)}
-                disabled={creating}
+                onClick={() => setShowCreateForm(true)}
+                disabled={submitting || switchingId !== null}
                 className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border p-4 text-sm font-medium text-muted-foreground transition-colors hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
               >
                 <Plus className="h-4 w-4" />
                 Create a new workspace
               </button>
-            </CardContent>
-          </Card>
-        ) : (
-          <Card>
-            <CardHeader>
-              <CardTitle>Create a workspace</CardTitle>
-              <CardDescription>
-                Name your workspace to get started. You&apos;ll be set up as the owner.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="space-y-2">
-                <Label htmlFor="workspace-name">Workspace name</Label>
-                <Input
-                  id="workspace-name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. MotionexAI Engineering"
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void handleCreate();
-                  }}
-                  disabled={creating}
-                  autoComplete="off"
-                />
-                {nameError ? (
-                  <p className="text-sm text-destructive">{nameError}</p>
-                ) : null}
-              </div>
-              <Button type="button" onClick={handleCreate} disabled={creating} className="w-full">
-                {creating ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Creating…
-                  </>
-                ) : (
-                  <>
-                    <Plus className="h-4 w-4" />
-                    Create workspace
-                  </>
-                )}
-              </Button>
             </CardContent>
           </Card>
         )}

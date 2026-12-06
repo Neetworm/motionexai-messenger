@@ -31,8 +31,7 @@ export class IdentityService {
    * local user mirror on first login.
    *
    * The display name and email come from the verified Keycloak claims (never
-   * from client input). On subsequent logins the existing row is returned
-   * unchanged; profile updates are a later-milestone concern.
+   * from client input). On subsequent logins refresh the email and its verification flag from validated claims.
    *
    * Concurrency: two simultaneous first-time logins for the same Keycloak
    * subject can both miss the initial lookup and both attempt to create the
@@ -46,7 +45,8 @@ export class IdentityService {
       where: { keycloakSub: claims.sub },
     });
     if (existing) {
-      return { user: existing, keycloakSub: claims.sub };
+      const user = await this.refreshEmail(existing, claims);
+      return { user, keycloakSub: claims.sub };
     }
 
     try {
@@ -54,6 +54,7 @@ export class IdentityService {
         data: {
           keycloakSub: claims.sub,
           email: claims.email,
+          emailVerified: Boolean(claims.email && claims.emailVerified),
           displayName: claims.displayName ?? claims.preferredUsername ?? claims.sub,
         },
       });
@@ -70,11 +71,18 @@ export class IdentityService {
           where: { keycloakSub: claims.sub },
         });
         if (created) {
-          return { user: created, keycloakSub: claims.sub };
+          const user = await this.refreshEmail(created, claims);
+          return { user, keycloakSub: claims.sub };
         }
       }
       throw err;
     }
+  }
+
+  private async refreshEmail(user: User, claims: KeycloakClaims): Promise<User> {
+    const emailVerified = Boolean(claims.email && claims.emailVerified);
+    if (user.email === claims.email && user.emailVerified === emailVerified) return user;
+    return this.prisma.user.update({ where: { id: user.id }, data: { email: claims.email, emailVerified } });
   }
 
   /** Load an identity by local user id (used by the tenant guard). */
