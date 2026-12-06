@@ -13,6 +13,7 @@
 import * as React from 'react';
 import { Building2, Loader2, AlertCircle, Check, Plus, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth-provider';
+import { AcceptInvitation } from '@/components/organization/accept-invitation';
 import {
   Button,
   Input,
@@ -33,11 +34,12 @@ export function OnboardingScreen({
 }: {
   workspaces: readonly WorkspaceSummary[];
 }) {
-  const { createWorkspace, switchWorkspace, identity, error, clearError } = useAuth();
+  const { createWorkspace, switchWorkspace, identity, error, clearError, signOut, refreshWorkspaces } = useAuth();
 
   // Form visibility is separate from request loading state.
   const [showCreateForm, setShowCreateForm] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
+  const [accepting, setAccepting] = React.useState(false);
   const [switchingId, setSwitchingId] = React.useState<string | null>(null);
   const [name, setName] = React.useState('');
   const [nameError, setNameError] = React.useState<string | null>(null);
@@ -52,7 +54,7 @@ export function OnboardingScreen({
   };
 
   const handleCreate = async () => {
-    if (submitting || switchingId) return;
+    if (submitting || switchingId || accepting) return;
     const validationError = validateName(name);
     if (validationError) {
       setNameError(validationError);
@@ -75,7 +77,7 @@ export function OnboardingScreen({
   };
 
   const handleSwitch = async (w: WorkspaceSummary) => {
-    if (submitting || switchingId) return;
+    if (submitting || switchingId || accepting) return;
     setSwitchingId(w.tenantId);
     clearError();
     try {
@@ -118,6 +120,12 @@ export function OnboardingScreen({
           </div>
         ) : null}
 
+        <div className="mb-5"><AcceptInvitation disabled={submitting || switchingId !== null} onBusyChange={setAccepting}/></div>
+        <div className="mb-4 flex flex-wrap gap-2">
+          <Button type="button" variant="outline" size="sm" disabled={accepting || submitting || switchingId !== null} onClick={() => void refreshWorkspaces().catch(err => setNameError(err instanceof Error ? err.message : 'Could not refresh workspaces.'))}>Refresh workspaces</Button>
+          <Button type="button" variant="ghost" size="sm" disabled={accepting || submitting || switchingId !== null} onClick={() => void signOut()}>Use another account / sign out</Button>
+        </div>
+        {nameError && hasWorkspaces && !showCreateForm ? <p role="alert" className="mb-3 text-sm text-destructive">{nameError}</p> : null}
         {/* Show the creation form when requested, or when there are no
             workspaces yet. Form visibility is independent of submit state. */}
         {showCreateForm || !hasWorkspaces ? (
@@ -134,7 +142,7 @@ export function OnboardingScreen({
                   <button
                     type="button"
                     onClick={handleCancelCreate}
-                    disabled={submitting}
+                    disabled={submitting || accepting}
                     className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     aria-label="Close create form"
                   >
@@ -154,14 +162,14 @@ export function OnboardingScreen({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void handleCreate();
                   }}
-                  disabled={submitting}
+                  disabled={submitting || accepting}
                   autoComplete="off"
                 />
                 {nameError ? (
                   <p className="text-sm text-destructive">{nameError}</p>
                 ) : null}
               </div>
-              <Button type="button" onClick={handleCreate} disabled={submitting} className="w-full">
+              <Button type="button" onClick={handleCreate} disabled={submitting || accepting} className="w-full">
                 {submitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -188,7 +196,7 @@ export function OnboardingScreen({
                   key={w.tenantId}
                   type="button"
                   onClick={() => void handleSwitch(w)}
-                  disabled={switchingId !== null || submitting}
+                  disabled={switchingId !== null || submitting || accepting}
                   className="flex w-full items-center gap-3 rounded-lg border border-border bg-background p-4 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-60"
                 >
                   <Avatar className="h-10 w-10">{getInitials(w.name)}</Avatar>
@@ -208,7 +216,7 @@ export function OnboardingScreen({
               <button
                 type="button"
                 onClick={() => setShowCreateForm(true)}
-                disabled={submitting || switchingId !== null}
+                disabled={submitting || switchingId !== null || accepting}
                 className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border p-4 text-sm font-medium text-muted-foreground transition-colors hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
               >
                 <Plus className="h-4 w-4" />

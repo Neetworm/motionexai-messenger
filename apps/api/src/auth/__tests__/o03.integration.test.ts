@@ -9,6 +9,7 @@
  */
 import { randomUUID, randomBytes } from 'node:crypto';
 import { PrismaClient, type Prisma } from '@prisma/client';
+import { assertIsolatedTestDatabase, canRunDatabaseTests } from '../../database/test-database';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   ForbiddenException,
@@ -29,7 +30,7 @@ import { requireChannelAccess } from '../channel-access.policy';
 import { ChannelController } from '../channel.controller';
 import type { AuthedRequest } from '../tenant-guard';
 
-const hasDb = Boolean(process.env.DATABASE_URL && process.env.DATABASE_MIGRATION_URL);
+const hasDb = canRunDatabaseTests(true);
 
 describe.skipIf(!hasDb)('O-03 PostgreSQL/RLS integration', () => {
   let db: PrismaService;
@@ -84,6 +85,7 @@ describe.skipIf(!hasDb)('O-03 PostgreSQL/RLS integration', () => {
   beforeAll(async () => {
     db = new PrismaService();
     await db.$connect();
+    await assertIsolatedTestDatabase(db);
     const rbac = new RbacService();
     audit = new AuditService(db);
     departments = new DepartmentService(db, rbac, audit);
@@ -126,8 +128,10 @@ describe.skipIf(!hasDb)('O-03 PostgreSQL/RLS integration', () => {
 
   afterAll(async () => {
     if (!db) return;
+    await assertIsolatedTestDatabase(db);
     const cleanup = new PrismaClient({ datasourceUrl: process.env.DATABASE_MIGRATION_URL! });
     try {
+      await assertIsolatedTestDatabase(db, cleanup);
       for (const tenantId of tenantIds) {
         await cleanup.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;

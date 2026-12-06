@@ -12,13 +12,14 @@
 import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient, type Prisma } from '@prisma/client';
+import { assertIsolatedTestDatabase, canRunDatabaseTests } from '../../database/test-database';
 import { PrismaService } from '../../database/prisma.service';
 import { ConfigService } from '../../config/config.service';
 import { SessionService } from '../session.service';
 import { WorkspaceService } from '../workspace.service';
 
 const DATABASE_URL = process.env.DATABASE_URL;
-const hasDatabase = Boolean(DATABASE_URL);
+const hasDatabase = canRunDatabaseTests(true);
 
 if (!hasDatabase) {
   // eslint-disable-next-line no-console
@@ -51,6 +52,7 @@ describe.skipIf(!hasDatabase)('WorkspaceService (M4 workspace provisioning)', ()
   beforeAll(async () => {
     prisma = new PrismaService();
     await prisma.$connect();
+    await assertIsolatedTestDatabase(prisma);
     const config = {
       session: { secret: TEST_SECRET, ttlSeconds: 3600 },
     } as unknown as ConfigService;
@@ -72,6 +74,7 @@ describe.skipIf(!hasDatabase)('WorkspaceService (M4 workspace provisioning)', ()
 
   afterAll(async () => {
     if (!prisma) return;
+    await assertIsolatedTestDatabase(prisma);
     const warn = (msg: string) =>
       // eslint-disable-next-line no-console
       console.warn(`[workspace-service] cleanup warning: ${msg}`);
@@ -90,6 +93,7 @@ describe.skipIf(!hasDatabase)('WorkspaceService (M4 workspace provisioning)', ()
     if (cleanupUrl) {
       const admin = new PrismaClient({ datasourceUrl: cleanupUrl });
       try {
+        await assertIsolatedTestDatabase(prisma, admin);
         if (createdSessionIds.length > 0) {
           await admin.session.deleteMany({ where: { id: { in: createdSessionIds } } });
         }

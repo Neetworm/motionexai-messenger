@@ -5,6 +5,8 @@ import { createOidcClient, randomUrlSafeString, computeCodeChallenge, type OidcC
 import type { AuthenticatedIdentity, CreateWorkspaceResponse, MeResponse, SessionResponse, WorkspaceSummary } from '@motionexai/contracts';
 import { ApiService } from './api';
 import { WebTokenStorage, WebSessionStorage } from './token-storage';
+import { executeSessionRequest } from './workspace-session';
+import type { SessionExpectation, SessionRequestRunner } from './workspace-api';
 import { getKeycloakClientId, getKeycloakIssuer, getOidcRedirectUri, getOidcScope } from './env';
 
 export type AuthStatus = 'loading' | 'unauthenticated' | 'authenticated' | 'error';
@@ -25,6 +27,7 @@ interface AuthContextValue extends AuthState {
   openWorkspacePicker: () => void;
   signOut: () => Promise<void>;
   clearError: () => void;
+  runSessionRequest: SessionRequestRunner;
 }
 const STORAGE_KEYS = { pkceVerifier: 'motionexai.pkce.verifier', pkceState: 'motionexai.pkce.state' } as const;
 const emptyState: AuthState = { status: 'unauthenticated', error: null, identity: null, workspaces: [], activeWorkspace: null, switchId: null };
@@ -49,6 +52,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signingOut = React.useRef(false);
   const pickerOpen = React.useRef(false);
   const mounted = React.useRef(false);
+  const stateRef = React.useRef(state);
+  stateRef.current = state;
+  const uncertainToken = React.useRef<string | null>(null);
 
   // Lazy initialization also works when the callback child's effect runs before
   // the provider's mount effect. Nothing accesses browser storage during SSR.
@@ -66,6 +72,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     queue.current = run.then(() => undefined, () => undefined);
     return run;
   }, []);
+  // The backend binds workspace context to a mutable session record. Hold the
+  // same queue as switch/renew/logout until each F-01 request settles.
+  const runSessionRequest: SessionRequestRunner = React.useCallback(<T,>(expected: SessionExpectation, task: (token: string, oidc: string | null) => Promise<T>, signal?: AbortSignal): Promise<T> => serial(() => executeSessionRequest(expected, {
+    snapshot: () => ({ status: stateRef.current.status, userId: stateRef.current.identity?.userId ?? null,
+      tenantId: stateRef.current.activeWorkspace?.tenantId ?? null, pickerOpen: pickerOpen.current, signingOut: signingOut.current }),
+    loadSession: () => storage.current.load(),
+    loadOidc: () => getClients().oidc.getTokens(),
+    onUncertain: token => { uncertainToken.current = token; },
+  }, task, signal)), [getClients, serial]);
   const clearTimer = React.useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
@@ -82,6 +97,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const switchAndVerify = React.useCallback(async (tenantId: string): Promise<MeResponse> => {
     const { api } = getClients();
+    const prior = await storage.current.load();
+    if (prior && prior.token === uncertainToken.current) throw new Error('Previous request outcome is unknown. Sign out and sign in again before switching workspaces.');
     const switched = await api.switchTenant({ tenantId });
     if (switched.tenantId !== tenantId) throw new Error('Workspace switch returned an unexpected tenant.');
     await storage.current.save({ token: switched.token, expiresAt: switched.expiresAt, tenantId });
@@ -339,7 +356,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
   }, [clearTimer, getClients, serial]);
 
-  const value: AuthContextValue = { ...state, signIn, handleCallback, createWorkspace, switchWorkspace, refreshWorkspaces, openWorkspacePicker, signOut, clearError };
+  const value: AuthContextValue = { ...state, signIn, handleCallback, createWorkspace, switchWorkspace, refreshWorkspaces, openWorkspacePicker, signOut, clearError, runSessionRequest };
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

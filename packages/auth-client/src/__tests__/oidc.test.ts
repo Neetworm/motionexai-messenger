@@ -18,7 +18,7 @@ describe('auth-client/oidc', () => {
     );
     const url = client.buildAuthorizationUrl('state-1', 'challenge-1');
     const parsed = new URL(url);
-    expect(parsed.pathname).toBe('/realms/master/protocol/oauth2/auth');
+    expect(parsed.pathname).toBe('/realms/master/protocol/openid-connect/auth');
     expect(parsed.searchParams.get('response_type')).toBe('code');
     expect(parsed.searchParams.get('code_challenge_method')).toBe('S256');
     expect(parsed.searchParams.get('code_challenge')).toBe('challenge-1');

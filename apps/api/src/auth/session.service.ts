@@ -87,6 +87,11 @@ export class SessionService {
     if (session.userId !== claims.sub) {
       throw new InvalidSessionTokenError('Session token does not match its session record');
     }
+    // Tenant binding is mutable on the server record. Previously issued tokens
+    // must not follow that mutation into another workspace.
+    if ((claims.tid ?? null) !== (session.currentTenantId ?? null)) {
+      throw new InvalidSessionTokenError('Session token workspace binding is stale');
+    }
     if (session.revokedAt) {
       throw new InvalidSessionTokenError('Session has been revoked');
     }

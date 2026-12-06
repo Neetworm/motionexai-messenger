@@ -6,6 +6,11 @@ import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
 import { loadApiConfig } from '@motionexai/config';
+import { RealtimeGateway } from './messaging/realtime.gateway';
+import { SessionService } from './auth/session.service';
+import { MembershipService } from './auth/membership.service';
+import { PrismaService } from './database/prisma.service';
+import { MessagingService } from './messaging/messaging.service';
 
 /** API bootstrap. Keep private API responses out of browser/proxy caches. */
 async function bootstrap(): Promise<void> {
@@ -24,6 +29,8 @@ async function bootstrap(): Promise<void> {
   app.setGlobalPrefix('v1');
   app.enableShutdownHooks();
   await app.listen(config.api.port);
+  const realtime = new RealtimeGateway(app.getHttpServer(), app.get(SessionService), app.get(MembershipService), app.get(PrismaService), app.get(MessagingService));
+  app.getHttpServer().on('close', () => void realtime.close());
   const logger = new Logger('Bootstrap');
   logger.log(`MotionexAI Messenger API listening on port ${config.api.port}`);
 }

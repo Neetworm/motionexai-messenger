@@ -11,6 +11,7 @@ import {
   API_BASE_PATH,
   type ApiErrorBody,
 } from '@motionexai/contracts';
+import type { ConversationView, MessageView, MessageSyncResponse, ReceiptRequest, ReceiptView, UnreadCount } from '@motionexai/contracts';
 
 export interface ApiClientConfig {
   /** API base URL, e.g. `http://localhost:3001`. */
@@ -36,6 +37,14 @@ export interface ApiResponse<T> {
 
 export class ApiClient {
   constructor(private readonly config: ApiClientConfig) {}
+
+  listConversations() { return this.request<ConversationView[]>('/messaging/conversations'); }
+  getConversation(id:string) { return this.request<ConversationView>(`/messaging/conversations/${encodeURIComponent(id)}`); }
+  sendMessage(id:string, body:{clientMessageId:string;content:string}) { return this.request<MessageView>(`/messaging/conversations/${encodeURIComponent(id)}/messages`,{method:'POST',body}); }
+  getMessages(id:string,before?:string,limit=50) { const q=new URLSearchParams({limit:String(limit),...(before?{before}:{})});return this.request<MessageView[]>(`/messaging/conversations/${encodeURIComponent(id)}/messages?${q}`); }
+  syncMessages(id:string,after='0') { return this.request<MessageSyncResponse>(`/messaging/conversations/${encodeURIComponent(id)}/sync?after=${encodeURIComponent(after)}`); }
+  updateReceipt(id:string,body:ReceiptRequest) { return this.request<ReceiptView>(`/messaging/conversations/${encodeURIComponent(id)}/receipts`,{method:'POST',body}); }
+  getUnreadCounts() { return this.request<UnreadCount[]>('/messaging/unread-counts'); }
 
   async request<T>(path: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
     const base = this.config.baseUrl.replace(/\/+$/, '');

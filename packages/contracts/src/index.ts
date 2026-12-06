@@ -16,3 +16,4 @@ export * from './audit';
 export * from './departments';
 export * from './teams';
 export * from './channels';
+export * from './messaging';

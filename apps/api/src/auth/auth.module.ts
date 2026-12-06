@@ -34,6 +34,8 @@ import { TeamService } from './team.service';
 import { TeamController } from './team.controller';
 import { ChannelService } from './channel.service';
 import { ChannelController } from './channel.controller';
+import { MessagingController } from '../messaging/messaging.controller';
+import { MessagingService } from '../messaging/messaging.service';
 import {
   KeycloakTokenValidator,
   TOKEN_VALIDATOR,
@@ -50,6 +52,7 @@ import {
     DepartmentController,
     TeamController,
     ChannelController,
+    MessagingController,
   ],
   providers: [
     {
@@ -71,6 +74,7 @@ import {
     DepartmentService,
     TeamService,
     ChannelService,
+    MessagingService,
   ],
   exports: [
     AuthService,
@@ -87,6 +91,7 @@ import {
     DepartmentService,
     TeamService,
     ChannelService,
+    MessagingService,
   ],
 })
 export class AuthModule {}

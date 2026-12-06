@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '@prisma/client';
+import { assertIsolatedTestDatabase, canRunDatabaseTests } from '../test-database';
 import { PrismaService } from '../prisma.service';
 
 /**
@@ -15,7 +16,7 @@ import { PrismaService } from '../prisma.service';
  * connection (motionexai_app) and run the migration first (see README / docs).
  */
 const DATABASE_URL = process.env.DATABASE_URL;
-const hasDatabase = Boolean(DATABASE_URL);
+const hasDatabase = canRunDatabaseTests(true);
 
 if (!hasDatabase) {
   // eslint-disable-next-line no-console
@@ -39,6 +40,7 @@ describe.skipIf(!hasDatabase)('tenant isolation (PostgreSQL RLS)', () => {
   beforeAll(async () => {
     prisma = new PrismaService();
     await prisma.$connect();
+    await assertIsolatedTestDatabase(prisma);
 
     // --- Seed global tables (no RLS) directly as the runtime role ---
     const orgA = await prisma.organization.create({
@@ -79,6 +81,7 @@ describe.skipIf(!hasDatabase)('tenant isolation (PostgreSQL RLS)', () => {
 
   afterAll(async () => {
     if (!prisma) return;
+    await assertIsolatedTestDatabase(prisma);
     // Memberships are tenant-owned and RLS-protected: delete them via the
     // runtime role using the tenant context (the only way RLS lets them go).
     // Cleanup failures are logged (not silently swallowed) so leftover
@@ -107,6 +110,8 @@ describe.skipIf(!hasDatabase)('tenant isolation (PostgreSQL RLS)', () => {
     if (cleanupUrl) {
       try {
         const admin = new PrismaClient({ datasourceUrl: cleanupUrl });
+        await admin.$connect();
+        await assertIsolatedTestDatabase(prisma, admin);
         await admin.user.deleteMany({ where: { id: { in: [userAId, userBId] } } });
         await admin.organization.deleteMany({ where: { id: { in: [orgAId, orgBId] } } });
         await admin.$disconnect();

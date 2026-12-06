@@ -10,12 +10,13 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '@prisma/client';
+import { assertIsolatedTestDatabase, canRunDatabaseTests } from '../../database/test-database';
 import { PrismaService } from '../../database/prisma.service';
 import { IdentityService } from '../identity.service';
 import type { KeycloakClaims } from '../token-validator';
 
 const DATABASE_URL = process.env.DATABASE_URL;
-const hasDatabase = Boolean(DATABASE_URL);
+const hasDatabase = canRunDatabaseTests(true);
 
 if (!hasDatabase) {
   // eslint-disable-next-line no-console
@@ -30,11 +31,13 @@ describe.skipIf(!hasDatabase)('IdentityService (resolveOrCreate)', () => {
   beforeAll(async () => {
     prisma = new PrismaService();
     await prisma.$connect();
+    await assertIsolatedTestDatabase(prisma);
     identity = new IdentityService(prisma);
   });
 
   afterAll(async () => {
     if (!prisma) return;
+    await assertIsolatedTestDatabase(prisma);
     const warn = (msg: string) =>
       // eslint-disable-next-line no-console
       console.warn(`[identity-service] cleanup warning: ${msg}`);
@@ -42,6 +45,7 @@ describe.skipIf(!hasDatabase)('IdentityService (resolveOrCreate)', () => {
     if (cleanupUrl) {
       const admin = new PrismaClient({ datasourceUrl: cleanupUrl });
       try {
+        await assertIsolatedTestDatabase(prisma, admin);
         if (createdUserIds.length > 0) {
           await admin.user.deleteMany({ where: { id: { in: createdUserIds } } });
         }

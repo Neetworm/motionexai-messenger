@@ -4,6 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
+import { assertIsolatedTestDatabase, canRunDatabaseTests } from '../../database/test-database';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ForbiddenException, ConflictException, UnauthorizedException, NotFoundException } from '@nestjs/common';
 import { Roles } from '@motionexai/contracts';
@@ -13,7 +14,7 @@ import { MemberService } from '../member.service';
 import { InvitationService } from '../invitation.service';
 import { AuditService } from '../audit.service';
 
-const hasDb = Boolean(process.env.DATABASE_URL && process.env.DATABASE_MIGRATION_URL);
+const hasDb = canRunDatabaseTests(true);
 describe.skipIf(!hasDb)('O-02 PostgreSQL/RLS regression', () => {
   let db: PrismaService;
   let audit: AuditService;
@@ -42,6 +43,7 @@ describe.skipIf(!hasDb)('O-02 PostgreSQL/RLS regression', () => {
   beforeAll(async () => {
     db = new PrismaService();
     await db.$connect();
+    await assertIsolatedTestDatabase(db);
     const rbac = new RbacService();
     audit = new AuditService(db);
     members = new MemberService(db, rbac, audit);
@@ -66,8 +68,10 @@ describe.skipIf(!hasDb)('O-02 PostgreSQL/RLS regression', () => {
 
   afterAll(async () => {
     if (!db) return;
+    await assertIsolatedTestDatabase(db);
     const cleanup = new PrismaClient({ datasourceUrl: process.env.DATABASE_MIGRATION_URL! });
     try {
+      await assertIsolatedTestDatabase(db, cleanup);
       for (const tenantId of tenantIds) {
         await cleanup.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;

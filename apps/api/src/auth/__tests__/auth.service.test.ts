@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '@prisma/client';
+import { assertIsolatedTestDatabase, canRunDatabaseTests } from '../../database/test-database';
 import { PrismaService } from '../../database/prisma.service';
 import { ConfigService } from '../../config/config.service';
 import { SessionService } from '../session.service';
@@ -27,7 +28,7 @@ import {
 } from '../token-validator';
 
 const DATABASE_URL = process.env.DATABASE_URL;
-const hasDatabase = Boolean(DATABASE_URL);
+const hasDatabase = canRunDatabaseTests(true);
 
 if (!hasDatabase) {
   // eslint-disable-next-line no-console
@@ -78,6 +79,7 @@ describe.skipIf(!hasDatabase)('AuthService (session + tenant switch)', () => {
   beforeAll(async () => {
     prisma = new PrismaService();
     await prisma.$connect();
+    await assertIsolatedTestDatabase(prisma);
     const config = {
       session: { secret: TEST_SECRET, ttlSeconds: 3600 },
     } as unknown as ConfigService;
@@ -116,6 +118,7 @@ describe.skipIf(!hasDatabase)('AuthService (session + tenant switch)', () => {
 
   afterAll(async () => {
     if (!prisma) return;
+    await assertIsolatedTestDatabase(prisma);
     const cleanupUrl = process.env.DATABASE_MIGRATION_URL;
     try {
       if (!cleanupUrl) {
@@ -123,6 +126,7 @@ describe.skipIf(!hasDatabase)('AuthService (session + tenant switch)', () => {
       }
       const admin = new PrismaClient({ datasourceUrl: cleanupUrl });
       try {
+        await assertIsolatedTestDatabase(prisma, admin);
         // Only this run's randomized, explicitly identified fixtures are eligible.
         // In particular, never call deleteMany with an undefined identifier.
         const users = await admin.user.findMany({
