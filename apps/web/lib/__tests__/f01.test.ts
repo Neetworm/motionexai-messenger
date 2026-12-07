@@ -42,7 +42,7 @@ it('maps all F-01 operations to accepted paths, methods, bodies and authenticati
             ['POST', '/v1/members/membership-a/reactivate', undefined, () => api.reactivate(employee.membershipId)],
             ['GET', '/v1/invitations', undefined, () => api.invitations()],
             ['POST', '/v1/invitations', { email: 'employee@example.invalid', role: 'member' }, () => api.invite({ email: 'employee@example.invalid', role: 'member' })],
-            ['POST', '/v1/invitations/invite-a/revoke', undefined, () => api.revoke('invite-a')],
+            ['POST', '/v1/invitations/invite-a/revoke', undefined, () => api.revokeInvitation('invite-a')],
             ['GET', '/v1/departments', undefined, () => api.departments()],
             ['POST', '/v1/departments', { name: 'Engineering' }, () => api.createDepartment({ name: 'Engineering' })],
             ['PATCH', '/v1/departments/department-a', { name: 'New name' }, () => api.updateScope('department', department.departmentId, { name: 'New name' })],

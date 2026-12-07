@@ -1,3 +1,4 @@
+import { enqueueMessageNotification } from '../notifications/notification-intents';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Prisma, FileAsset } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
@@ -80,6 +81,7 @@ export class MessagingService {
       await tx.conversation.update({ where: { id: conv.id, tenantId: actor.tenantId }, data: { nextSequence: { increment: 1 }, updatedAt: new Date() } });
       const m = await tx.message.create({ data: { tenantId: actor.tenantId, conversationId: conv.id, senderMembershipId: a.membershipId, clientMessageId, sequence: seq, content, attachmentId: attachmentId ?? null }, include: attachmentInclude });
       await tx.outboxEvent.create({ data: { tenantId: actor.tenantId, messageId: m.id, eventType: 'message.created', payload: { messageId: m.id, conversationId: conv.id, sequence: seq.toString() } } });
+      await enqueueMessageNotification(tx, conv, m.id, a.membershipId);
       return msgView(m);
     });
   }

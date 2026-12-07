@@ -505,7 +505,8 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
     const latencies:number[]=[];const started=performance.now();
     for(let batch=0;batch<5;batch++)await Promise.all(Array.from({length:8},async(_,slot)=>{const at=performance.now();await service.send(owner,directId,randomUUID(),`R-035 synthetic ${batch}-${slot}`);latencies.push(performance.now()-at);}));
     const elapsed=performance.now()-started;const sorted=[...latencies].sort((a,b)=>a-b);const percentile=(p:number)=>sorted[Math.ceil(p*sorted.length)-1]??0;
-    console.info('[R-035 isolated contention]',JSON.stringify({database:'motionexai_test_o10_381db8fd',messages:latencies.length,concurrency:8,p50Ms:Math.round(percentile(.5)),p95Ms:Math.round(percentile(.95)),elapsedMs:Math.round(elapsed),throughputPerSecond:Number((latencies.length*1000/elapsed).toFixed(1))}));
+    const identity=await db.$queryRaw<Array<{database:string}>>`SELECT current_database() AS database`;
+    console.info('[R-035 isolated contention]',JSON.stringify({database:identity[0]?.database,messages:latencies.length,concurrency:8,p50Ms:Math.round(percentile(.5)),p95Ms:Math.round(percentile(.95)),elapsedMs:Math.round(elapsed),throughputPerSecond:Number((latencies.length*1000/elapsed).toFixed(1))}));
     expect(latencies).toHaveLength(40);
   },30_000);
 });

@@ -17,7 +17,7 @@
  */
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Role } from '@motionexai/contracts';
-import { Roles } from '@motionexai/contracts';
+import { AuditAction, Roles } from '@motionexai/contracts';
 import { PrismaService } from '../database/prisma.service';
 import { RbacService, type ActorContext } from './rbac.service';
 import { AuditService } from './audit.service';
@@ -229,6 +229,10 @@ export class MemberService {
       });
 
       await retireMemberMedia(tx, actor.tenantId, membership.id);
+      await tx.session.updateMany({
+        where: { userId: membership.userId, currentTenantId: actor.tenantId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
 
       await this.audit.record(tx, authorized, 'member.suspended', membership.id, {
         role: membership.role,
@@ -267,6 +271,9 @@ export class MemberService {
       if (membership.status === 'active') {
         throw new BadRequestException('Member is already active');
       }
+      if (membership.status !== 'suspended') {
+        throw new BadRequestException('Only a suspended member can be reactivated');
+      }
 
       const targetRole = membership.role as Role;
       this.rbac.assertCanReactivate(authorized, targetRole);
@@ -281,6 +288,39 @@ export class MemberService {
         role: membership.role,
       });
 
+      return { membershipId: updated.id, status: updated.status };
+    });
+  }
+
+  /** Permanently revoke workspace membership without deleting history. */
+  async revoke(actor: ActorContext, membershipId: string): Promise<{ membershipId: string; status: string }> {
+    if (!UUID_PATTERN.test(membershipId)) throw new BadRequestException('A valid membership ID (UUID) is required');
+    return this.prisma.transactionWithTenant(actor.tenantId, async (tx) => {
+      const authorized = await this.rbac.currentActor(tx, actor);
+      const membership = await tx.membership.findUnique({
+        where: { id: membershipId, tenantId: actor.tenantId },
+        select: { id: true, tenantId: true, userId: true, role: true, status: true },
+      });
+      if (!membership || membership.tenantId !== actor.tenantId) throw new NotFoundException('Member not found');
+      if (membership.status === 'revoked') return { membershipId: membership.id, status: 'revoked' };
+      if (membership.status !== 'active' && membership.status !== 'suspended') {
+        throw new BadRequestException('Only an active or suspended member can be revoked');
+      }
+      const targetRole = membership.role as Role;
+      this.rbac.assertCanSuspend(authorized, targetRole);
+      if (membership.role === Roles.Owner && membership.status === 'active') {
+        const owners = await tx.membership.count({ where: { tenantId: actor.tenantId, role: Roles.Owner, status: 'active' } });
+        if (owners <= 1) throw new ForbiddenException('The last active owner cannot be revoked');
+      }
+      const updated = await tx.membership.update({
+        where: { id: membership.id, tenantId: actor.tenantId }, data: { status: 'revoked' }, select: { id: true, status: true },
+      });
+      await retireMemberMedia(tx, actor.tenantId, membership.id);
+      await tx.session.updateMany({
+        where: { userId: membership.userId, currentTenantId: actor.tenantId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await this.audit.record(tx, authorized, AuditAction.MemberRevoked, membership.id, { role: membership.role, previousStatus: membership.status });
       return { membershipId: updated.id, status: updated.status };
     });
   }

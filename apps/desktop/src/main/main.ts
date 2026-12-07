@@ -35,7 +35,7 @@ function bootstrap(){
  const config=configFromDisk();app.setAppUserModelId(APP_ID);win=createMainWindow(config);const w=win;
  w.webContents.on('did-start-navigation',details=>{if(details.isMainFrame&&!details.isSameDocument){epoch++;authFlow?.abort();}});
  w.webContents.on('render-process-gone',()=>{epoch++;authFlow?.abort();});
- w.on('close',e=>{if(!quitting){e.preventDefault();w.hide();}});w.on('minimize',()=>{if(!quitting)w.hide();});
+ w.on('close',e=>{if(!quitting){e.preventDefault();w.hide();}});
  installPermissions(w,config);registerIpc(config);
  const retry=()=>{if(loading)return;loading=true;void loadWorkspace(w,config).finally(()=>{loading=false;});void probe(config);};
  tray=createTray({show:()=>showWindow(w),retry,quit:()=>app.quit()});

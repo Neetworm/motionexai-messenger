@@ -1,6 +1,7 @@
 import { ApiClient } from '@motionexai/api-client';
 import { ApiClientError } from '@motionexai/contracts';
-import type { ChannelListResponse, ConversationView, MemberListResponse, MessageSyncResponse, MessageView, ReceiptRequest, ReceiptView, UnreadCount, DirectConversationRequest, SendMessageRequest } from '@motionexai/contracts';
+import { CHANNEL_PATHS } from '@motionexai/contracts';
+import type { ArchiveChannelResponse, ChannelListResponse, ConversationView, MemberListResponse, MessageSyncResponse, MessageView, ReceiptRequest, ReceiptView, UnreadCount, DirectConversationRequest, SendMessageRequest } from '@motionexai/contracts';
 import type { SessionRequestRunner } from '../workspace-api';
 import { getApiBaseUrl } from '../env';
 import { PAGE_SIZE, SYNC_SIZE } from './model';
@@ -57,6 +58,7 @@ export class MessagingApi {
   send(id: string, body: SendMessageRequest, signal?: AbortSignal) { return this.withClient(async c => (await c.sendMessage(id, body)).data, signal); }
   unread(signal?: AbortSignal) { return this.withClient(async c => (await c.getUnreadCounts()).data, signal); }
   markAllRead(signal?: AbortSignal) { return this.withClient(async c => (await c.request<{ cursors: { conversationId: string; lastReadSequence: string }[] }>('/messaging/mark-all-read', { method: 'POST' })).data, signal); }
+  archiveChannel(channelId: string, signal?: AbortSignal) { return this.withClient(async c => (await c.request<ArchiveChannelResponse>(CHANNEL_PATHS.archive(channelId), { method: 'POST' })).data, signal); }
   receipt(id: string, body: ReceiptRequest, socketReceipt: SocketReceipt, signal?: AbortSignal): Promise<ReceiptView> {
     return this.withClient(async (c, token) => {
       const result = await socketReceipt(token, id, body);

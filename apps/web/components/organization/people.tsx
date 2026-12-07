@@ -20,8 +20,10 @@ function MemberActions({ person, role, api, mutate }: {
         setPicked(r); }}>{choices.map(r => <option key={r} value={r}>{r}</option>)}</select><Button type="submit" size="sm" variant="outline" disabled={picked === person.role}>Save role</Button></form>}
     {person.status === 'active' && canSuspend(role, person.role) && <Button type="button" size="sm" variant="destructive" onClick={() => { if (window.confirm(`Suspend ${person.displayName}? They will lose access to this workspace.`))
         void mutate('Employee suspended.', () => api.suspend(person.membershipId)); }}>Suspend</Button>}
-    {person.status !== 'active' && canReactivate(role, person.role) && <Button type="button" size="sm" variant="outline" onClick={() => { if (window.confirm(`Reactivate ${person.displayName}?`))
+    {person.status === 'suspended' && canReactivate(role, person.role) && <Button type="button" size="sm" variant="outline" onClick={() => { if (window.confirm(`Reactivate ${person.displayName}? They will need to sign in again.`))
         void mutate('Employee reactivated.', () => api.reactivate(person.membershipId)); }}>Reactivate</Button>}
+    {person.status !== 'revoked' && canSuspend(role, person.role) && <Button type="button" size="sm" variant="destructive" onClick={() => { if (window.confirm(`Permanently revoke ${person.displayName}'s membership in this workspace? Their workspace-bound sessions will be ended. This action cannot be reversed; an existing membership cannot be replaced by an invitation.`))
+        void mutate('Workspace access revoked.', () => api.revoke(person.membershipId)); }}>Revoke access</Button>}
   </div>;
 }
 export function Directory({ data, api, mutate, onInvitations }: {
@@ -70,5 +72,5 @@ export function Invitations({ data, api, mutate, onCreated, onAccessLost }: {
         return; if (await mutate('Invitation created.', async () => onCreated(await api.invite({ email: email.trim(), role }))))
         setEmail(''); }}><label className="block space-y-1 text-sm font-medium">Employee email<Input type="email" required maxLength={254} value={email} onChange={e => setEmail(e.target.value)} placeholder="employee@company.com" autoComplete="off"/></label><label className="block space-y-1 text-sm font-medium">Organization role<select className={`${selectClass} block w-full`} value={role} onChange={e => { const r = parseRole(e.target.value); if (r)
         setRole(r); }}>{allowed.map(r => <option key={r}>{r}</option>)}</select></label><Button type="submit" disabled={!email.trim() || !allowed.includes(role)}>Create invitation</Button></form></Panel><div className="mt-5"><Panel title="Invitation history">{read.error ? <Failure message={read.error} retry={read.retry}/> : !read.data ? <Loading /> : read.data.length === 0 ? <Empty>No invitations yet.</Empty> : <ul className="divide-y divide-slate-100">{read.data.map(i => <li key={i.invitationId} className="flex flex-wrap items-center justify-between gap-3 py-3"><div className="min-w-0"><p className="break-all text-sm font-semibold">{i.targetEmail}</p><p className="mt-1 text-xs text-slate-500">{i.role} · Expires {new Date(i.expiresAt).toLocaleString()}</p></div><div className="flex flex-wrap items-center gap-2"><Status value={i.status}/>{i.status === 'pending' && i.expiresAt > Date.now() && canManageInvitationRole(data.self.role, i.role) && <Button type="button" variant="destructive" size="sm" onClick={() => { if (window.confirm(`Revoke invitation for ${i.targetEmail}?`))
-        void mutate('Invitation revoked.', () => api.revoke(i.invitationId)); }}>Revoke</Button>}</div></li>)}</ul>}</Panel></div></>;
+        void mutate('Invitation revoked.', () => api.revokeInvitation(i.invitationId)); }}>Revoke</Button>}</div></li>)}</ul>}</Panel></div></>;
 }

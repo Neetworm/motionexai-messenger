@@ -20,3 +20,8 @@ export * from './messaging';
 export * from './files';
 export * from './search';
 export * from './meetings';
+export * from './conditional-access';
+
+export * from './notifications';
+export * from './announcements';
+export * from './tasks';

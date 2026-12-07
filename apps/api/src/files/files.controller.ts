@@ -5,6 +5,7 @@ import type { Role, FileQuery } from '@motionexai/contracts';
 import { extractBearerToken, TenantGuard, type AuthedRequest } from '../auth/tenant-guard';
 import { SessionService } from '../auth/session.service';
 import { InvalidSessionTokenError } from '../auth/session-token';
+import { requestNetwork } from '../conditional-access/request-network';
 import { FilesService, type UploadedFile as FileInput } from './files.service';
 import { HARD_MAX } from './file-validation';
 import { UploadConcurrencyInterceptor } from './upload-concurrency.interceptor';
@@ -15,7 +16,7 @@ export class FilesController{
   private revalidate(req:AuthedRequest){return async()=>{
     const token=extractBearerToken(req);if(!token)throw new UnauthorizedException('Authentication required');
     try{
-      const {session}=await this.sessions.validate(token);
+      const {session}=await this.sessions.validate(token,requestNetwork(req));
       if(session.id!==req.auth!.sessionId||session.userId!==req.auth!.userId||session.currentTenantId!==req.auth!.tenantId)throw new UnauthorizedException('Session changed');
     }catch(e){if(e instanceof InvalidSessionTokenError)throw new UnauthorizedException('Session changed');throw e;}
   };}

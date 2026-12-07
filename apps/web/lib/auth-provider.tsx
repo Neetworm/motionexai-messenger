@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { createOidcClient, randomUrlSafeString, computeCodeChallenge, type OidcClient, type TokenSet } from '@motionexai/auth-client';
 import type { AuthenticatedIdentity, CreateWorkspaceResponse, MeResponse, SessionResponse, WorkspaceSummary } from '@motionexai/contracts';
-import { ApiService } from './api';
+import { ApiService, ApiClientError } from './api';
 import { getDesktopBridge, DESKTOP_REDIRECT, DESKTOP_NONCE, validateDesktopTokens } from './desktop-bridge';
 import { WebTokenStorage, WebSessionStorage } from './token-storage';
 import { executeSessionRequest } from './workspace-session';
@@ -75,15 +75,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     queue.current = run.then(() => undefined, () => undefined);
     return run;
   }, []);
-  // The backend binds workspace context to a mutable session record. Hold the
-  // same queue as switch/renew/logout until each F-01 request settles.
-  const runSessionRequest: SessionRequestRunner = React.useCallback(<T,>(expected: SessionExpectation, task: (token: string, oidc: string | null) => Promise<T>, signal?: AbortSignal): Promise<T> => serial(() => executeSessionRequest(expected, {
-    snapshot: () => ({ status: stateRef.current.status, userId: stateRef.current.identity?.userId ?? null,
-      tenantId: stateRef.current.activeWorkspace?.tenantId ?? null, pickerOpen: pickerOpen.current, signingOut: signingOut.current }),
-    loadSession: () => storage.current.load(),
-    loadOidc: () => getClients().oidc.getTokens(),
-    onUncertain: token => { uncertainToken.current = token; },
-  }, task, signal)), [getClients, serial]);
   const clearTimer = React.useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
@@ -193,11 +184,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!signingOut.current) setState({ ...emptyState, error: messageOf(err, 'Sign-in failed. Please try again.') });
   }, [clearTimer]);
 
+  // The backend binds workspace context to a mutable session record. Hold the
+  // same queue as switch/renew/logout until each F-01 request settles.
+  const runSessionRequest: SessionRequestRunner = React.useCallback(<T,>(expected: SessionExpectation, task: (token: string, oidc: string | null) => Promise<T>, signal?: AbortSignal): Promise<T> => serial(async () => { try { return await executeSessionRequest(expected, {
+    snapshot: () => ({ status: stateRef.current.status, userId: stateRef.current.identity?.userId ?? null,
+      tenantId: stateRef.current.activeWorkspace?.tenantId ?? null, pickerOpen: pickerOpen.current, signingOut: signingOut.current }),
+    loadSession: () => storage.current.load(),
+    loadOidc: () => getClients().oidc.getTokens(),
+    onUncertain: token => { uncertainToken.current = token; },
+  }, task, signal); }
+    catch (err) {
+      if (err instanceof ApiClientError && expected.tenantId !== undefined) {
+        if (err.code === 'ACCESS_POLICY_DENIED') {
+          pickerOpen.current = true;
+          if (!signingOut.current) setState(s => ({ ...s, activeWorkspace: null, switchId: null, error: err.message }));
+        } else if (err.status === 401) await failSession(err);
+      }
+      throw err;
+    }
+  }), [getClients, serial, failSession]);
+
   const performRefresh = React.useCallback(() => serial(async () => {
     if (signingOut.current) return;
     try {
       const { oidc } = getClients();
       const prior = await storage.current.load();
+      if (prior && prior.expiresAt > Date.now()) await new ApiService(() => prior.token).listWorkspaces();
       const tokens = await oidc.getTokens();
       if (!tokens) throw new Error('Session expired. Please sign in again.');
       // Without a refresh token, keep the existing session until its effective
@@ -227,6 +239,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           const { oidc } = getClients();
           const prior = await storage.current.load();
+          if (prior && prior.expiresAt > Date.now()) await new ApiService(() => prior.token).listWorkspaces();
           let tokens = await oidc.getTokens();
           if (!tokens) { setState(emptyState); return; }
           if (tokens.expiresAt <= Date.now()) {

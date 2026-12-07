@@ -1,0 +1,13 @@
+import {describe,it} from 'vitest';
+import assert from 'node:assert/strict';
+import {AccessApi} from '../access-api';
+import type {SessionRequestRunner} from '../workspace-api';
+import {ApiClientError} from '@motionexai/contracts';
+const runner:SessionRequestRunner=async(expected,task,signal)=>{assert.equal(expected.userId,'user');assert.equal(expected.tenantId,'tenant');assert.equal(signal?.aborted??false,false);return task('test-token',null);};
+const api=()=>new AccessApi(runner,'user','tenant',()=> 'https://api.example.test/v1');
+const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
+describe('O-05D authorized frontend adapter',()=>{
+ it('uses the serialized verified scope and actual four versioned REST endpoints',async()=>{const original=globalThis.fetch;const calls:{url:string;method:string;body:unknown;authorization:string|null}[]=[];globalThis.fetch=async(input,init)=>{calls.push({url:String(input),method:init?.method??'GET',body:init?.body?JSON.parse(String(init.body)):null,authorization:new Headers(init?.headers).get('Authorization')});return json({tenantId:'tenant'});};try{const a=api();await a.policy();await a.update({enabled:true,cidrs:['192.0.2.1'],expectedVersion:1,confirm:true});await a.sessions('2026-12-07T00:00:00.000Z|id');await a.revoke('session-id');assert.deepEqual(calls.map(c=>[c.method,c.url]),[['GET','https://api.example.test/v1/access/policy'],['PATCH','https://api.example.test/v1/access/policy'],['GET','https://api.example.test/v1/access/sessions?cursor=2026-12-07T00%3A00%3A00.000Z%7Cid'],['POST','https://api.example.test/v1/access/sessions/session-id/revoke']]);assert.ok(calls.every(c=>c.authorization==='Bearer test-token'));assert.deepEqual(calls[1].body,{enabled:true,cidrs:['192.0.2.1'],expectedVersion:1,confirm:true});}finally{globalThis.fetch=original;}});
+ it('rejects any mismatched workspace response',async()=>{const original=globalThis.fetch;globalThis.fetch=async()=>json({tenantId:'foreign'});try{await assert.rejects(api().policy(),/Workspace response mismatch/);await assert.rejects(api().sessions(),/Workspace response mismatch/);}finally{globalThis.fetch=original;}});
+ it('preserves the machine-readable conditional-access denial',async()=>{const original=globalThis.fetch;globalThis.fetch=async()=>json({error:{code:'ACCESS_POLICY_DENIED',message:'Approved network required'},requestId:'fixture'},403);try{await assert.rejects(api().policy(),e=>e instanceof ApiClientError&&e.status===403&&e.code==='ACCESS_POLICY_DENIED');}finally{globalThis.fetch=original;}});
+});

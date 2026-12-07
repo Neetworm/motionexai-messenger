@@ -11,10 +11,12 @@ import { MessagingRealtime } from '@/lib/messaging/realtime';
 import { canCompose, compareSequence, conversationPeerId, conversationTitle, decideSelectionRestoration, receiptLabel } from '@/lib/messaging/model';
 import { initialMessagingState, MessagingStore, type MessagingState } from '@/lib/messaging/store';
 import type { SessionRequestRunner } from '@/lib/workspace-api';
+import { canManageChannel, type WorkspaceData } from '@/lib/workspace-data';
 
 export interface MessagingWorkspaceProps {
   /** Actual F-01 data.self.membershipId, not the global user ID. */
   membershipId: string;
+  workspaceData: WorkspaceData;
   initialChannelId?: string;
   initialMembershipId?: string;
   initialConversationId?: string;
@@ -41,12 +43,20 @@ interface ScopedProps extends MessagingWorkspaceProps {
 const buttonClass = 'w-full rounded-xl border border-transparent px-3 py-2.5 text-left text-sm hover:bg-blue-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50';
 const fieldClass = 'min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
 
-function ScopedMessaging({ userId, tenantId, membershipId, run, sessionRevision, workspaceRevision, initialChannelId, initialMembershipId, initialConversationId, onSelectionChange, onManageChannels }: ScopedProps) {
+function ScopedMessaging({ userId, tenantId, membershipId, workspaceData, run, sessionRevision, workspaceRevision, initialChannelId, initialMembershipId, initialConversationId, onSelectionChange, onManageChannels }: ScopedProps) {
   const [state, setState] = React.useState(initialMessagingState);
   const [search, setSearch] = React.useState('');
   const [peer, setPeer] = React.useState('');
+  const [channelNotice, setChannelNotice] = React.useState('');
   const controller = React.useRef<MessagingStore | null>(null);
   const requested = React.useRef('');
+  const archiveApi = React.useMemo(() => new MessagingApi(run, userId, tenantId), [run, userId, tenantId]);
+  const archiveChannel = async (channelId: string, name: string) => {
+    if (!window.confirm(`Archive #${name}? Existing history is preserved and new participation is blocked.`)) return;
+    setChannelNotice('');
+    try { await archiveApi.archiveChannel(channelId); controller.current?.refresh(); setChannelNotice(`Channel #${name} archived.`); }
+    catch (error) { setChannelNotice(error instanceof Error ? error.message : 'Channel could not be archived.'); }
+  };
   React.useEffect(() => {
     setState(initialMessagingState()); requested.current = '';
     const api = new MessagingApi(run, userId, tenantId);
@@ -97,6 +107,7 @@ function ScopedMessaging({ userId, tenantId, membershipId, run, sessionRevision,
       </div>
     </header>
     <p className="text-xs text-slate-500" role="status">{state.connectionNote}{state.stale ? ' · Last verified data may be stale; sending is paused.' : ''}</p>
+    {channelNotice && <p className="rounded-lg border border-blue-200 bg-blue-50 p-2 text-xs text-blue-800" role="status">{channelNotice}</p>}
     {state.warning && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800">{state.warning}</p>}
     {state.error && <div role="alert" className="break-words rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{state.error} <button type="button" className="ml-1 font-semibold underline" onClick={() => controller.current?.refresh()}>Retry refresh</button></div>}
     {state.phase === 'loading' ? <div role="status" className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Loading authorized conversations…</div> : state.phase === 'error' ? <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Messaging is unavailable. Refresh after checking your connection and session.</div> : <div className="grid min-h-[30rem] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm md:grid-cols-[minmax(15rem,0.8fr)_minmax(0,2fr)]">
@@ -134,12 +145,12 @@ function ScopedMessaging({ userId, tenantId, membershipId, run, sessionRevision,
           </div>
         </div>
       </aside>
-      {selected ? <Thread key={selected.id} conversation={selected} state={state} selfId={membershipId} store={controller} onManageChannels={onManageChannels}/> : <div className="hidden min-h-[30rem] flex-col items-center justify-center bg-[#f7f9fd] p-8 text-center md:flex"><div className="mb-4 rounded-2xl bg-blue-100 p-4 text-blue-600"><MessageSquare className="h-8 w-8"/></div><h2 className="font-semibold">Select a conversation</h2><p className="mt-1 max-w-xs text-sm text-slate-500">Open a direct conversation or an authorized channel to view persisted messages.</p></div>}
+      {selected ? <Thread key={selected.id} conversation={selected} state={state} selfId={membershipId} store={controller} onManageChannels={onManageChannels} canArchive={!!selected.channelId && !!state.channels.find(ch => ch.channelId === selected.channelId && canManageChannel(workspaceData, ch))} onArchiveChannel={archiveChannel}/> : <div className="hidden min-h-[30rem] flex-col items-center justify-center bg-[#f7f9fd] p-8 text-center md:flex"><div className="mb-4 rounded-2xl bg-blue-100 p-4 text-blue-600"><MessageSquare className="h-8 w-8"/></div><h2 className="font-semibold">Select a conversation</h2><p className="mt-1 max-w-xs text-sm text-slate-500">Open a direct conversation or an authorized channel to view persisted messages.</p></div>}
     </div>}
   </section>;
 }
 
-function Thread({ conversation, state, selfId, store, onManageChannels }: { conversation: ConversationView; state: MessagingState; selfId: string; store: React.MutableRefObject<MessagingStore | null>; onManageChannels?: () => void }) {
+function Thread({ conversation, state, selfId, store, onManageChannels, canArchive, onArchiveChannel }: { conversation: ConversationView; state: MessagingState; selfId: string; store: React.MutableRefObject<MessagingStore | null>; onManageChannels?: () => void; canArchive: boolean; onArchiveChannel: (channelId: string, name: string) => void }) {
   const [draft, setDraft] = React.useState('');
   const [attachment, setAttachment] = React.useState<AttachmentView | null>(null);
   const [attachmentBusy, setAttachmentBusy] = React.useState(false);
@@ -166,7 +177,7 @@ function Thread({ conversation, state, selfId, store, onManageChannels }: { conv
   return <div className="flex min-w-0 flex-col bg-[#f7f9fd]">
     <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-3 sm:px-5">
       <div className="flex min-w-0 flex-1 items-center gap-2"><button type="button" aria-label="Back to conversations" className="rounded-lg p-2 text-slate-500 hover:bg-blue-50 md:hidden" onClick={() => store.current?.back()} disabled={state.busy}><ArrowLeft className="h-4 w-4"/></button><div className="min-w-0"><h2 className="truncate text-sm font-bold" title={title}>{conversation.kind === 'channel' ? '# ' : ''}{title}</h2><p className="truncate text-xs text-slate-500">{conversation.kind === 'direct' ? peerId ? `Direct conversation · ${state.connected ? state.presence[peerId] ?? 'presence unknown' : 'presence unknown'}` : 'Participant unavailable' : `${selectedChannel?.visibility === 'private' ? 'Private' : 'Public'} channel · ${canSend ? 'Posting permitted by current membership' : 'Read only'}`}</p></div></div>
-      <Button type="button" variant="outline" size="sm" disabled={state.busy || state.stale || !state.historyReady || state.cursor === '0' || readCurrent} onClick={() => store.current?.markRead()}>{readCurrent ? 'Marked read' : 'Mark read'}</Button>
+      <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" size="sm" disabled={state.busy || state.stale || !state.historyReady || state.cursor === '0' || readCurrent} onClick={() => store.current?.markRead()}>{readCurrent ? 'Marked read' : 'Mark read'}</Button>{canArchive && selectedChannel && <Button type="button" variant="destructive" size="sm" disabled={state.busy || state.stale} onClick={() => onArchiveChannel(selectedChannel.channelId, selectedChannel.name)}>Archive channel</Button>}</div>
     </header>
     <div ref={scroll} onScroll={e => { const el = e.currentTarget; nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100; }} className="h-[46vh] min-h-[16rem] flex-1 overflow-y-auto p-3 sm:p-5 md:h-[54vh]" aria-label="Message history" tabIndex={0}>
       {state.hasOlder && <div className="mb-4 text-center"><Button type="button" size="sm" variant="outline" disabled={state.busy || state.stale} onClick={() => { const el = scroll.current; if (el) olderAnchor.current = { height: el.scrollHeight, top: el.scrollTop }; store.current?.older(); }}>Load older messages</Button></div>}

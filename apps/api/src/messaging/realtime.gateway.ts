@@ -1,3 +1,4 @@
+import type { NotificationsService, NotificationChange } from '../notifications/notifications.service';
 import { Server, type Socket } from 'socket.io';
 import type { Server as HttpServer } from 'node:http';
 import { SessionService } from '../auth/session.service';
@@ -7,6 +8,7 @@ import { MessagingService } from './messaging.service';
 import type { ActorContext } from '../auth/rbac.service';
 import { Roles } from '@motionexai/contracts';
 import { InvalidSessionTokenError } from '../auth/session-token';
+import { requestNetwork } from '../conditional-access/request-network';
 import { ForbiddenException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 
 type SocketActor = ActorContext & { sessionId: string; token: string };
@@ -32,17 +34,23 @@ export class RealtimeGateway {
   private readonly io: Server;
   private timer: NodeJS.Timeout;
   private polling=false;
+  private accessTimer: NodeJS.Timeout;
+  private checkingAccess=false;
+  private unsubscribeNotifications?: () => void;
   private readonly online = new Map<string, Set<string>>();
-  constructor(http: HttpServer, private readonly sessions: SessionService, private readonly memberships: MembershipService, private readonly prisma: PrismaService, private readonly messaging: MessagingService) {
+  constructor(http: HttpServer, private readonly sessions: SessionService, private readonly memberships: MembershipService, private readonly prisma: PrismaService, private readonly messaging: MessagingService, notifications?: NotificationsService) {
     this.io = new Server(http, { cors: { origin: true, credentials: true } });
     this.io.use((socket, next) => void this.authenticate(socket as ClientSocket).then(() => next()).catch(() => next(new Error('unauthorized'))));
     this.io.on('connection', socket => { const client=socket as ClientSocket; this.onConnection(client); void this.presence(client,true); socket.on('disconnect',()=>void this.presence(client,false)); });
     this.timer = setInterval(() => void this.dispatch(), 500);
+    this.accessTimer = setInterval(() => void this.recheckConnections(), 5000);
+    this.accessTimer.unref();
+    this.unsubscribeNotifications = notifications?.subscribe(change => void this.notificationHint(change));
   }
   private async authenticate(socket: ClientSocket): Promise<void> {
     const token = socket.handshake.auth?.token;
     if (typeof token !== 'string') throw new Error('unauthorized');
-    const { session } = await this.sessions.validate(token);
+    const { session } = await this.sessions.validate(token, requestNetwork(socket.request));
     if (!session.currentTenantId) throw new Error('workspace required');
     const membership = await this.memberships.verifyActiveMembership(session.userId, session.currentTenantId);
     if (!membership) throw new Error('membership required');
@@ -81,13 +89,36 @@ export class RealtimeGateway {
   private async revalidate(socket: ClientSocket): Promise<ActorContext> {
     const a=socket.data.actor; if(!a) throw new Error('unauthorized');
     let session;
-    try { ({session}=await this.sessions.validate(a.token)); }
-    catch(error) { if(error instanceof InvalidSessionTokenError) socket.disconnect(true); throw error; }
+    try { ({session}=await this.sessions.validate(a.token, requestNetwork(socket.request))); }
+    catch(error) { if(error instanceof InvalidSessionTokenError || error instanceof ForbiddenException || error instanceof UnauthorizedException) socket.disconnect(true); throw error; }
     if(session.id!==a.sessionId||session.userId!==a.userId||session.currentTenantId!==a.tenantId) { socket.disconnect(true); throw new StaleSocketAuthorizationError('session changed'); }
     const m=await this.memberships.verifyActiveMembership(a.userId,a.tenantId);
     if(!m) { socket.disconnect(true); throw new StaleSocketAuthorizationError('membership revoked'); }
     socket.data.actor = { ...a, role: m.role as ActorContext['role'] };
     return {userId:a.userId,tenantId:a.tenantId,role:m.role as typeof Roles[keyof typeof Roles]};
+  }
+
+  /** Idle sockets also lose access after policy changes, without waiting for a send. */
+  private async recheckConnections(): Promise<void> {
+    if (this.checkingAccess) return;
+    this.checkingAccess=true;
+    try { await mapInBatches([...this.io.sockets.sockets.values()],4,async s=>{try{await this.revalidate(s as ClientSocket);}catch{/* no delivery on failed checks; expected denials disconnect */}}); }
+    finally { this.checkingAccess=false; }
+  }
+
+  private async notificationHint(change: NotificationChange): Promise<void> {
+    const recipients = [...this.io.sockets.sockets.values()].filter(socket => {
+      const actor = (socket as ClientSocket).data.actor;
+      return actor?.userId === change.userId && actor.tenantId === change.tenantId;
+    });
+    await mapInBatches(recipients, 4, async socket => {
+      try {
+        const actor = await this.revalidate(socket as ClientSocket);
+        if (actor.userId === change.userId && actor.tenantId === change.tenantId) {
+          socket.emit('notification:changed', { tenantId: actor.tenantId });
+        }
+      } catch { /* durable REST reads recover; hints carry no notification content */ }
+    });
   }
 
   private async broadcastReceipt(tenantId:string,conversationId:string,payload:unknown):Promise<void>{
@@ -134,5 +165,5 @@ export class RealtimeGateway {
     } catch { /* transaction rollback leaves event pending for next poll */ }
     } finally { this.polling=false; }
   }
-  async close(): Promise<void> { clearInterval(this.timer); await this.io.close(); }
+  async close(): Promise<void> { clearInterval(this.timer); clearInterval(this.accessTimer); this.unsubscribeNotifications?.(); await this.io.close(); }
 }

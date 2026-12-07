@@ -22,6 +22,7 @@ import type {
   MemberListResponse,
   MemberProfile,
   ReactivateMemberResponse,
+  RevokeMemberResponse,
   SuspendMemberResponse,
 } from '@motionexai/contracts';
 import type { Role } from '@motionexai/contracts';
@@ -91,5 +92,14 @@ export class MemberController {
   ): Promise<ReactivateMemberResponse> {
     const actor = toActor(req.auth!);
     return this.members.reactivate(actor, membershipId);
+  }
+
+  /** Permanently revoke a workspace membership while preserving its history. */
+  @Post(':membershipId/revoke')
+  async revoke(
+    @Req() req: AuthedRequest,
+    @Param('membershipId') membershipId: string,
+  ): Promise<RevokeMemberResponse> {
+    return this.members.revoke(toActor(req.auth!), membershipId);
   }
 }

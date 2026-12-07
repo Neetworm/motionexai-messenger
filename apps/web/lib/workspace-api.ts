@@ -33,9 +33,10 @@ export class WorkspaceApi {
     role(id: string, body: C.ChangeMemberRoleRequest) { return this.request<C.ChangeMemberRoleResponse>(C.MEMBER_PATHS.role(id), 'PATCH', body); }
     suspend(id: string) { return this.request<C.SuspendMemberResponse>(C.MEMBER_PATHS.suspend(id), 'POST'); }
     reactivate(id: string) { return this.request<C.ReactivateMemberResponse>(C.MEMBER_PATHS.reactivate(id), 'POST'); }
+    revoke(id: string) { return this.request<C.RevokeMemberResponse>(C.MEMBER_PATHS.revoke(id), 'POST'); }
     invitations(signal?: AbortSignal) { return this.request<C.InvitationListResponse>(C.INVITATION_PATHS.list, 'GET', undefined, signal); }
     invite(body: C.CreateInvitationRequest) { return this.request<C.CreateInvitationResponse>(C.INVITATION_PATHS.create, 'POST', body); }
-    revoke(id: string) { return this.request<C.RevokeInvitationResponse>(C.INVITATION_PATHS.revoke(id), 'POST'); }
+    revokeInvitation(id: string) { return this.request<C.RevokeInvitationResponse>(C.INVITATION_PATHS.revoke(id), 'POST'); }
     accept(body: C.AcceptInvitationRequest) {
         return this.run({ userId: this.userId, oidcProof: true }, async (token, proof) => {
             if (!proof)

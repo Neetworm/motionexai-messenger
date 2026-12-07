@@ -1,0 +1,6 @@
+import { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationKind, type NotificationPreferences } from '@motionexai/contracts';
+export const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+export function preferenceAllows(kind:NotificationKind,p:NotificationPreferences):boolean {return kind==='direct_message'?p.directMessages:kind==='channel_message'?p.channelMessages:kind==='meeting_message'?p.meetingMessages:p.meetingInvites;}
+export function parsePreferences(value:unknown):NotificationPreferences {if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Preferences required');const b=value as Record<string,unknown>;const keys=Object.keys(DEFAULT_NOTIFICATION_PREFERENCES);if(Object.keys(b).length!==keys.length||keys.some(k=>typeof b[k]!=='boolean'))throw Error('All notification preferences must be boolean');return Object.fromEntries(keys.map(k=>[k,b[k]])) as unknown as NotificationPreferences;}
+export function parseCursor(cursor?:string){if(!cursor)return null;const [date,id,...rest]=cursor.split('|');const at=new Date(date);if(rest.length||!uuid.test(id??'')||!Number.isFinite(at.getTime())||at.toISOString()!==date)throw Error('Invalid notification cursor');return {createdAt:at,id};}
+export function uniqueRecipients(ids:string[],sender?:string){return [...new Set(ids)].filter(id=>id!==sender);}

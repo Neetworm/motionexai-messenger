@@ -1,5 +1,5 @@
 export const shellPages = [
-  'home', 'directory', 'departments', 'teams', 'channels', 'invitations', 'audit',
+  'home', 'directory', 'departments', 'teams', 'channels', 'invitations', 'audit', 'announcements', 'tasks',
   'messages', 'meetings', 'notifications', 'desktop', 'settings', 'files', 'search',
 ] as const;
 

@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type { ApiErrorBody, ErrorCodeValue } from '@motionexai/contracts';
+import { AccessPolicyDeniedError } from '../../conditional-access/access-error';
 
 /** Map an HTTP status to a stable machine-readable error code. */
 function statusToErrorCode(status: number): ErrorCodeValue {
@@ -69,7 +70,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     const payload: ApiErrorBody = {
       error: {
-        code: statusToErrorCode(status),
+        code: exception instanceof AccessPolicyDeniedError ? "ACCESS_POLICY_DENIED" : statusToErrorCode(status),
         message,
         details,
       },

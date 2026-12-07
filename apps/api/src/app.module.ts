@@ -1,4 +1,3 @@
-
 import { Module } from '@nestjs/common';
 import { ConfigModule } from './config/config.module';
 import { DatabaseModule } from './database/database.module';
@@ -8,6 +7,10 @@ import { AuthModule } from './auth/auth.module';
 import { FilesModule } from './files/files.module';
 import { SearchModule } from './search/search.module';
 import { MeetingsModule } from './meetings/meetings.module';
+import { AccessModule } from './conditional-access/access.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { AnnouncementsModule } from './announcements/announcements.module';
+import { TasksModule } from './tasks/tasks.module';
 
 /**
  * Root application module.
@@ -26,6 +29,10 @@ import { MeetingsModule } from './meetings/meetings.module';
     FilesModule,
     SearchModule,
     MeetingsModule,
+    AccessModule,
+    NotificationsModule,
+    AnnouncementsModule,
+    TasksModule,
   ],
 })
 export class AppModule {}

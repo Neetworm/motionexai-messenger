@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { assertIsolatedTestDatabase, canRunDatabaseTests } from '../../database/test-database';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { ForbiddenException, ConflictException, UnauthorizedException, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, ConflictException, UnauthorizedException, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Roles } from '@motionexai/contracts';
 import { PrismaService } from '../../database/prisma.service';
 import { RbacService, type ActorContext } from '../rbac.service';
@@ -23,6 +23,7 @@ describe.skipIf(!hasDb)('O-02 PostgreSQL/RLS regression', () => {
   const fixture = randomUUID();
   const tenantIds: string[] = [];
   const userIds: string[] = [];
+  const sessionIds: string[] = [];
   let owner: ActorContext;
   let admin: ActorContext;
   let employee: ActorContext;
@@ -81,6 +82,7 @@ describe.skipIf(!hasDb)('O-02 PostgreSQL/RLS regression', () => {
           await tx.organization.delete({ where: { id: tenantId } });
         });
       }
+      if (sessionIds.length) await cleanup.session.deleteMany({ where: { id: { in: sessionIds } } });
       if (userIds.length) await cleanup.user.deleteMany({ where: { id: { in: userIds } } });
     } finally {
       await cleanup.$disconnect();
@@ -145,6 +147,33 @@ describe.skipIf(!hasDb)('O-02 PostgreSQL/RLS regression', () => {
     } finally {
       await members.reactivate(owner, employeeMembership);
     }
+  });
+
+  it('enforces active/suspended/revoked transitions, ends bound sessions, and never reactivates revoked memberships', async () => {
+    const u = await newUser('lifecycle');
+    const membership = await db.transactionWithTenant(owner.tenantId, tx => tx.membership.create({ data: { tenantId: owner.tenantId, userId: u.id, role: Roles.Member } }));
+    const newSession = async () => {
+      const session = await db.session.create({ data: { userId: u.id, keycloakSub: u.keycloakSub, currentTenantId: owner.tenantId, expiresAt: new Date(Date.now() + 3600000) } });
+      sessionIds.push(session.id);
+      return session.id;
+    };
+    const firstSession = await newSession();
+    expect(await members.suspend(owner, membership.id)).toMatchObject({ status: 'suspended' });
+    expect((await db.session.findUniqueOrThrow({ where: { id: firstSession } })).revokedAt).not.toBeNull();
+    await expect(members.suspend(owner, membership.id)).rejects.toBeInstanceOf(BadRequestException);
+    expect(await members.reactivate(owner, membership.id)).toMatchObject({ status: 'active' });
+    await expect(members.reactivate(owner, membership.id)).rejects.toBeInstanceOf(BadRequestException);
+    const secondSession = await newSession();
+    await members.suspend(owner, membership.id);
+    expect(await members.revoke(owner, membership.id)).toMatchObject({ status: 'revoked' });
+    expect((await db.session.findUniqueOrThrow({ where: { id: secondSession } })).revokedAt).not.toBeNull();
+    await expect(members.reactivate(owner, membership.id)).rejects.toBeInstanceOf(BadRequestException);
+    const auditCount = (await audit.list(owner, 200)).filter(event => event.action === 'member.revoked' && event.targetId === membership.id).length;
+    await expect(members.revoke(owner, membership.id)).resolves.toMatchObject({ status: 'revoked' });
+    expect((await audit.list(owner, 200)).filter(event => event.action === 'member.revoked' && event.targetId === membership.id)).toHaveLength(auditCount);
+    const invitation = await invites.create(owner, u.email!, Roles.Member);
+    await expect(invites.accept(u.id, u.email, true, invitation.invitationToken)).rejects.toBeInstanceOf(ConflictException);
+    expect((await members.getMember(owner, membership.id)).status).toBe('revoked');
   });
 
   it('permits only one concurrent acceptance', async () => {

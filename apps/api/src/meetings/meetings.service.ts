@@ -1,3 +1,4 @@
+import { enqueueMeetingNotifications, enqueueMissed } from '../notifications/notification-intents';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { Meeting, MeetingParticipant, Prisma } from '@prisma/client';
@@ -49,6 +50,7 @@ export class MeetingsService implements OnModuleInit, OnModuleDestroy {
       const m=await tx.meeting.create({data:{tenantId:a.tenantId,hostMembershipId:a.membershipId,conversationId:conversation.id,title:b.title,kind:b.kind,status:date.getTime()>Date.now()?'scheduled':'active',scheduledAt:date,room:roomName()}});
       const busy=b.kind==='meeting'?[]:await tx.meetingParticipant.findMany({where:{tenantId:a.tenantId,membershipId:{in:ids},leaseUntil:{gt:new Date()},meeting:{status:'active'},membership:{status:'active'},session:{revokedAt:null,currentTenantId:a.tenantId,expiresAt:{gt:new Date()}}},select:{membershipId:true}});
       await tx.meetingParticipant.createMany({data:[{tenantId:a.tenantId,meetingId:m.id,membershipId:a.membershipId,response:'accepted'},...ids.map(membershipId=>({tenantId:a.tenantId,meetingId:m.id,membershipId,response:busy.some(x=>x.membershipId===membershipId)?'busy':'invited'}))]});
+      await enqueueMeetingNotifications(tx,a.tenantId,m.id,'meeting_invite',ids.filter(id=>!busy.some(x=>x.membershipId===id)));
       await this.audit.record(tx,a,AuditAction.MeetingCreated,m.id);
       return view(await this.getRow(tx,a,m.id));
     });
@@ -92,16 +94,17 @@ export class MeetingsService implements OnModuleInit, OnModuleDestroy {
   });}
   leave(actor:MeetingActor,id:string,lease:unknown){return this.withActor(actor,async(tx,a)=>{
     const m=await this.getRow(tx,a,id);const p=this.own(m,a);
-    // Voluntary departure ends only this member's lease. They remain an
-    // authorized participant and may rejoin; other members keep their room
-    // and leases. Security-driven removal/suspension still rotates the room,
-    // clears every lease and persists retryable SFU revocation.
-    if(isUuid(lease)&&p.leaseId===lease&&p.sessionId===actor.sessionId)await tx.meetingParticipant.updateMany({where:{tenantId:a.tenantId,meetingId:m.id,membershipId:a.membershipId,leaseId:lease,sessionId:actor.sessionId},data:clearLease});
+    // A LiveKit RemoveParticipant kick does not revoke its still-valid join
+    // token. Rotate the room so every outstanding media grant names a retired
+    // room; all remaining participants must obtain fresh grants to rejoin.
+    // This deliberately favors credential revocation over seamless leave.
+    if(isUuid(lease)&&p.leaseId===lease&&p.sessionId===actor.sessionId)await rotateMeetingRoom(tx,m,a.membershipId);
     return {ok:true};
   });}
   end(actor:MeetingActor,id:string){return this.withActor(actor,async(tx,a)=>{
     const m=await this.getRow(tx,a,id);this.host(m,a);if(m.status==='ended'||m.status==='cancelled')return view(m);
     await rotateMeetingRoom(tx,m,null);await tx.meeting.update({where:{id,tenantId:a.tenantId},data:{status:m.status==='scheduled'?'cancelled':'ended',endedAt:new Date()}});
+    await enqueueMissed(tx,a.tenantId,{meetingId:id});
     await tx.meetingParticipant.updateMany({where:{tenantId:a.tenantId,meetingId:id,response:'invited'},data:{response:'missed'}});
     await this.audit.record(tx,a,AuditAction.MeetingEnded,id);return view(await this.getRow(tx,a,id));
   });}
@@ -124,6 +127,7 @@ export class MeetingsService implements OnModuleInit, OnModuleDestroy {
         await this.rbac.lockTenant(tx,org.id);const now=new Date();const currentOrg=await tx.organization.findUnique({where:{id:org.id},select:{status:true}});
         const expired=await tx.meetingParticipant.findMany({where:{tenantId:org.id,leaseId:{not:null},...(currentOrg?.status==='active'?{OR:[{leaseUntil:{lte:now}},{membership:{status:{not:'active'}}},{session:{is:{OR:[{revokedAt:{not:null}},{expiresAt:{lte:now}},{currentTenantId:null},{currentTenantId:{not:org.id}}]}}}]}:{})},include:{meeting:true},take:100});
         const seen=new Set<string>();for(const p of expired){if(!seen.has(p.meetingId)){seen.add(p.meetingId);await rotateMeetingRoom(tx,p.meeting,p.membershipId);}}
+        await enqueueMissed(tx,org.id,{meeting:{createdAt:{lt:new Date(Date.now()-CALL_RING_MS)}}});
         await tx.meetingParticipant.updateMany({where:{tenantId:org.id,response:'invited',meeting:{kind:{in:['audio','video']},createdAt:{lt:new Date(Date.now()-CALL_RING_MS)}}},data:{response:'missed'}});
         const unanswered=await tx.meeting.findMany({where:{tenantId:org.id,status:'active',kind:{in:['audio','video']},createdAt:{lt:new Date(Date.now()-CALL_RING_MS)}},include:{participants:true}});
         for(const m of unanswered){if(!m.participants.some(p=>p.membershipId!==m.hostMembershipId&&p.response==='accepted')){await rotateMeetingRoom(tx,m,null);await tx.meeting.update({where:{id:m.id,tenantId:org.id},data:{status:'ended',endedAt:now}});}}

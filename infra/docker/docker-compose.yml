@@ -245,10 +245,9 @@ services:
       # LiveKit server configuration (its own config mechanism)
       - ./livekit/livekit.yaml:/etc/livekit/livekit.yaml:ro
     healthcheck:
-      # LiveKit exposes no HTTP health endpoint on its protocol port. This only
-      # confirms the signaling port (7880) is listening — it does NOT verify
-      # audio/video media readiness. Media verification is pending.
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/7880 || exit 1"]
+      # The official image includes netcat. Confirm the signaling/API TCP
+      # listener accepts connections; this does not claim ICE/media readiness.
+      test: ["CMD", "nc", "-z", "-w", "2", "127.0.0.1", "7880"]
       interval: 20s
       timeout: 10s
       retries: 5

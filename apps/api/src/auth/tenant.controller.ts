@@ -34,6 +34,7 @@ import type {
 import { AuthService } from './auth.service';
 import { WorkspaceService } from './workspace.service';
 import { extractBearerToken } from './tenant-guard';
+import { requestNetwork } from '../conditional-access/request-network';
 
 /**
  * A valid UUID (RFC 4122, any version) as required for the `tenantId` path.
@@ -98,6 +99,6 @@ export class TenantController {
     if (!tenantId || typeof tenantId !== 'string' || !UUID_REGEX.test(tenantId)) {
       throw new BadRequestException('A valid tenantId (UUID) is required');
     }
-    return this.auth.switchTenant(token, tenantId);
+    return this.auth.switchTenant(token, tenantId, requestNetwork(req));
   }
 }

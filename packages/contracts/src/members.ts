@@ -53,6 +53,11 @@ export interface ReactivateMemberResponse {
   readonly status: string;
 }
 
+export interface RevokeMemberResponse {
+  readonly membershipId: string;
+  readonly status: string;
+}
+
 /** Route paths for member management (under the `/v1` prefix). */
 export const MEMBER_PATHS = {
   list: `${API_BASE_PATH}/members`,
@@ -61,4 +66,5 @@ export const MEMBER_PATHS = {
   suspend: (membershipId: string) => `${API_BASE_PATH}/members/${membershipId}/suspend`,
   reactivate: (membershipId: string) =>
     `${API_BASE_PATH}/members/${membershipId}/reactivate`,
+  revoke: (membershipId: string) => `${API_BASE_PATH}/members/${membershipId}/revoke`,
 } as const;

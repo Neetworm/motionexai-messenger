@@ -1,3 +1,4 @@
+import { NotificationsService } from './notifications/notifications.service';
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { Logger } from '@nestjs/common';
@@ -11,10 +12,12 @@ import { SessionService } from './auth/session.service';
 import { MembershipService } from './auth/membership.service';
 import { PrismaService } from './database/prisma.service';
 import { MessagingService } from './messaging/messaging.service';
+import { validateTrustedProxyConfiguration } from './conditional-access/request-network';
 
 /** API bootstrap. Keep private API responses out of browser/proxy caches. */
 async function bootstrap(): Promise<void> {
   const config = loadApiConfig();
+  validateTrustedProxyConfiguration();
   const app = await NestFactory.create(AppModule, { cors: true });
 
   // Disable Express-generated ETags for this private REST API. A cached 304
@@ -29,7 +32,7 @@ async function bootstrap(): Promise<void> {
   app.setGlobalPrefix('v1');
   app.enableShutdownHooks();
   await app.listen(config.api.port);
-  const realtime = new RealtimeGateway(app.getHttpServer(), app.get(SessionService), app.get(MembershipService), app.get(PrismaService), app.get(MessagingService));
+  const realtime = new RealtimeGateway(app.getHttpServer(), app.get(SessionService), app.get(MembershipService), app.get(PrismaService), app.get(MessagingService), app.get(NotificationsService));
   app.getHttpServer().on('close', () => void realtime.close());
   const logger = new Logger('Bootstrap');
   logger.log(`MotionexAI Messenger API listening on port ${config.api.port}`);

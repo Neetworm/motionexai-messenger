@@ -63,6 +63,12 @@ model Organization {
   meetingParticipants MeetingParticipant[]
   retiredMeetingRooms RetiredMeetingRoom[]
 
+  accessPolicy AccessPolicy?
+  accessSessionObservations AccessSessionObservation[]
+  notificationJobs NotificationJob[]
+  notificationPreferences NotificationPreference[]
+  announcements Announcement[]
+  workTasks WorkTask[]
   @@map("organizations")
 }
 
@@ -113,6 +119,9 @@ model Session {
   user User @relation(fields: [userId], references: [id])
   meetingParticipants MeetingParticipant[]
 
+  accessSessionObservations AccessSessionObservation[]
+  @@unique([id,userId],map:"uq_sessions_id_user")
+  @@index([currentTenantId,revokedAt,expiresAt],map:"access_sessions_bound_idx")
   @@index([userId], name: "ix_session_user_id")
   @@index([expiresAt], name: "ix_session_expires_at")
   @@map("sessions")
@@ -152,6 +161,16 @@ model Membership {
   hostedMeetings Meeting[]
   meetingParticipants MeetingParticipant[]
 
+  updatedAccessPolicies AccessPolicy[]
+  accessSessionObservations AccessSessionObservation[]
+  notificationJobs NotificationJob[]
+  notificationPreference NotificationPreference?
+  authoredAnnouncements Announcement[]
+  announcementTargets AnnouncementTarget[]
+  announcementRecipients AnnouncementRecipient[]
+  createdWorkTasks WorkTask[] @relation("TaskCreator")
+  assignedWorkTasks WorkTask[] @relation("TaskAssignee")
+  workTaskHistory WorkTaskHistory[]
   @@unique([tenantId, id], name: "uq_membership_tenant_id", map: "uq_membership_tenant_id")
   /// A user may hold at most one membership per tenant.
   @@unique([tenantId, userId], name: "uq_membership_tenant_user")
@@ -233,6 +252,8 @@ model Department {
   teams    Team[]
   members DepartmentMember[]
   managers DepartmentManager[]
+  announcementTargets AnnouncementTarget[]
+  workTasks WorkTask[]
 
   @@unique([tenantId, id], map: "uq_department_tenant_id")
   @@unique([tenantId, name], name: "uq_department_tenant_name", map: "uq_department_tenant_name")
@@ -300,6 +321,8 @@ model Team {
   channels    Channel[]
   members TeamMember[]
   managers TeamManager[]
+  announcementTargets AnnouncementTarget[]
+  workTasks WorkTask[]
   @@unique([tenantId, departmentId, id], map: "uq_team_tenant_department_id")
 
   @@unique([tenantId, id], map: "uq_team_tenant_id")
@@ -447,6 +470,7 @@ model Message {
   outboxEvents OutboxEvent[]
   attachmentId String? @map("attachment_id") @db.Uuid
   attachment FileAsset? @relation(fields: [tenantId, attachmentId], references: [tenantId, id], onDelete: Restrict, map: "messages_attachment_fkey")
+  notificationJobs NotificationJob[]
   @@unique([tenantId, attachmentId], map: "uq_messages_attachment")
   @@unique([tenantId, id], map: "uq_messages_tenant_id")
   @@unique([tenantId, senderMembershipId, clientMessageId], map: "uq_messages_idempotency")
@@ -523,6 +547,7 @@ model Meeting {
   host Membership @relation(fields: [tenantId, hostMembershipId], references: [tenantId, id], onDelete: NoAction)
   conversation Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: NoAction)
   participants MeetingParticipant[]
+  notificationJobs NotificationJob[]
   @@unique([tenantId, id], map: "uq_meetings_tenant_id")
   @@unique([tenantId, conversationId], map: "uq_meetings_conversation")
   @@index([tenantId, status, scheduledAt])
@@ -555,4 +580,172 @@ model RetiredMeetingRoom {
   tenant Organization @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   @@index([tenantId, retryAt])
   @@map("retired_meeting_rooms")
+}
+
+model AccessPolicy {
+ tenantId String @id @map("tenant_id") @db.Uuid
+ enabled Boolean @default(false)
+ cidrs String[] @default([])
+ version Int @default(1)
+ updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+ updatedByMembershipId String @map("updated_by_membership_id") @db.Uuid
+ tenant Organization @relation(fields:[tenantId],references:[id],onDelete:Cascade,onUpdate:NoAction)
+ updatedBy Membership @relation(fields:[tenantId,updatedByMembershipId],references:[tenantId,id],onDelete:NoAction,onUpdate:NoAction)
+ @@map("access_policies")
+}
+model AccessSessionObservation {
+ tenantId String @map("tenant_id") @db.Uuid
+ sessionId String @map("session_id") @db.Uuid
+ userId String @map("user_id") @db.Uuid
+ firstSeenAt DateTime? @map("first_seen_at") @db.Timestamptz(6)
+ lastSeenAt DateTime? @map("last_seen_at") @db.Timestamptz(6)
+ lastClientIp String? @map("last_client_ip") @db.VarChar(45)
+ userAgent String? @map("user_agent") @db.VarChar(240)
+ lastDeniedAt DateTime? @map("last_denied_at") @db.Timestamptz(6)
+ lastDeniedVersion Int? @map("last_denied_version")
+ lastDeniedIp String? @map("last_denied_ip") @db.VarChar(45)
+ tenant Organization @relation(fields:[tenantId],references:[id],onDelete:Cascade,onUpdate:NoAction)
+ membership Membership @relation(fields:[tenantId,userId],references:[tenantId,userId],onDelete:Cascade,onUpdate:NoAction)
+ session Session @relation(fields:[sessionId,userId],references:[id,userId],onDelete:Cascade,onUpdate:NoAction)
+ @@id([tenantId,sessionId])
+ @@index([tenantId,userId],map:"access_observations_tenant_user_idx")
+ @@map("access_session_observations")
+}
+
+model NotificationPreference {
+ tenantId String @map("tenant_id") @db.Uuid
+ membershipId String @map("membership_id") @db.Uuid
+ directMessages Boolean @default(true) @map("direct_messages")
+ channelMessages Boolean @default(true) @map("channel_messages")
+ meetingMessages Boolean @default(true) @map("meeting_messages")
+ meetingInvites Boolean @default(true) @map("meeting_invites")
+ sound Boolean @default(false)
+ browser Boolean @default(false)
+ tenant Organization @relation(fields:[tenantId],references:[id],onDelete:Cascade)
+ membership Membership @relation(fields:[tenantId,membershipId],references:[tenantId,id],onDelete:Cascade)
+ @@id([tenantId,membershipId])
+ @@map("notification_preferences")
+}
+
+model NotificationJob {
+ id String @id @default(uuid()) @db.Uuid
+ tenantId String @map("tenant_id") @db.Uuid
+ membershipId String @map("membership_id") @db.Uuid
+ kind String @db.VarChar(32)
+ eventKey String @map("event_key") @db.VarChar(100)
+ messageId String? @map("message_id") @db.Uuid
+ meetingId String? @map("meeting_id") @db.Uuid
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+ retryAt DateTime @default(now()) @map("retry_at") @db.Timestamptz(6)
+ attempts Int @default(0)
+ state String @default("pending") @db.VarChar(16)
+ readAt DateTime? @map("read_at") @db.Timestamptz(6)
+ tenant Organization @relation(fields:[tenantId],references:[id],onDelete:Cascade)
+ membership Membership @relation(fields:[tenantId,membershipId],references:[tenantId,id],onDelete:Cascade)
+ message Message? @relation(fields:[tenantId,messageId],references:[tenantId,id],onDelete:Cascade)
+ meeting Meeting? @relation(fields:[tenantId,meetingId],references:[tenantId,id],onDelete:Cascade)
+ @@unique([tenantId,membershipId,eventKey])
+ @@index([tenantId,state,retryAt,id],map:"notification_jobs_pending_idx")
+ @@index([tenantId,membershipId,state,createdAt(sort:Desc),id(sort:Desc)],map:"notification_jobs_inbox_idx")
+ @@map("notification_jobs")
+}
+
+model Announcement {
+ id String @id @default(uuid()) @db.Uuid
+ tenantId String @map("tenant_id") @db.Uuid
+ authorMembershipId String @map("author_membership_id") @db.Uuid
+ title String @db.VarChar(200)
+ body String @db.Text
+ priority String @db.VarChar(16)
+ status String @db.VarChar(16)
+ audience String @db.VarChar(16)
+ mandatory Boolean @default(false)
+ scheduledAt DateTime? @map("scheduled_at") @db.Timestamptz(3)
+ expiresAt DateTime? @map("expires_at") @db.Timestamptz(3)
+ acknowledgementDueAt DateTime? @map("acknowledgement_due_at") @db.Timestamptz(3)
+ publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
+ version Int @default(1)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+ tenant Organization @relation(fields:[tenantId],references:[id],onDelete:Cascade)
+ author Membership @relation(fields:[tenantId,authorMembershipId],references:[tenantId,id],onDelete:NoAction,map:"announcements_tenant_author_fkey")
+ targets AnnouncementTarget[]
+ recipients AnnouncementRecipient[]
+ @@unique([tenantId,id],map:"uq_announcements_tenant_id")
+ @@index([tenantId,status,scheduledAt],map:"ix_announcements_due")
+ @@index([tenantId,createdAt,id],map:"ix_announcements_feed")
+ @@map("announcements")
+}
+
+model AnnouncementTarget {
+ id String @id @default(uuid()) @db.Uuid
+ tenantId String @map("tenant_id") @db.Uuid
+ announcementId String @map("announcement_id") @db.Uuid
+ departmentId String? @map("department_id") @db.Uuid
+ teamId String? @map("team_id") @db.Uuid
+ membershipId String? @map("membership_id") @db.Uuid
+ announcement Announcement @relation(fields:[tenantId,announcementId],references:[tenantId,id],onDelete:Cascade)
+ department Department? @relation(fields:[tenantId,departmentId],references:[tenantId,id],onDelete:NoAction)
+ team Team? @relation(fields:[tenantId,teamId],references:[tenantId,id],onDelete:NoAction)
+ membership Membership? @relation(fields:[tenantId,membershipId],references:[tenantId,id],onDelete:NoAction)
+ @@unique([tenantId,announcementId,departmentId],map:"uq_announcement_target_department")
+ @@unique([tenantId,announcementId,teamId],map:"uq_announcement_target_team")
+ @@unique([tenantId,announcementId,membershipId],map:"uq_announcement_target_member")
+ @@map("announcement_targets")
+}
+
+model AnnouncementRecipient {
+ tenantId String @map("tenant_id") @db.Uuid
+ announcementId String @map("announcement_id") @db.Uuid
+ membershipId String @map("membership_id") @db.Uuid
+ acknowledgedAt DateTime? @map("acknowledged_at") @db.Timestamptz(3)
+ announcement Announcement @relation(fields:[tenantId,announcementId],references:[tenantId,id],onDelete:Cascade)
+ membership Membership @relation(fields:[tenantId,membershipId],references:[tenantId,id],onDelete:NoAction)
+ @@id([tenantId,announcementId,membershipId])
+ @@index([tenantId,membershipId,announcementId],map:"ix_announcement_recipient_feed")
+ @@map("announcement_recipients")
+}
+
+model WorkTask {
+ id String @id @default(uuid()) @db.Uuid
+ tenantId String @map("tenant_id") @db.Uuid
+ creatorMembershipId String @map("creator_membership_id") @db.Uuid
+ assigneeMembershipId String @map("assignee_membership_id") @db.Uuid
+ departmentId String? @map("department_id") @db.Uuid
+ teamId String? @map("team_id") @db.Uuid
+ title String @db.VarChar(200)
+ description String @db.Text
+ priority String @db.VarChar(16)
+ status String @db.VarChar(24)
+ dueAt DateTime? @map("due_at") @db.Timestamptz(3)
+ requiresApproval Boolean @map("requires_approval") @default(false)
+ version Int @default(1)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+ tenant Organization @relation(fields:[tenantId],references:[id],onDelete:Cascade)
+ creator Membership @relation("TaskCreator",fields:[tenantId,creatorMembershipId],references:[tenantId,id],onDelete:NoAction)
+ assignee Membership @relation("TaskAssignee",fields:[tenantId,assigneeMembershipId],references:[tenantId,id],onDelete:NoAction)
+ department Department? @relation(fields:[tenantId,departmentId],references:[tenantId,id],onDelete:NoAction)
+ team Team? @relation(fields:[tenantId,departmentId,teamId],references:[tenantId,departmentId,id],onDelete:NoAction)
+ history WorkTaskHistory[]
+ @@unique([tenantId,id],map:"uq_work_tasks_tenant_id")
+ @@index([tenantId,assigneeMembershipId,status],map:"ix_work_tasks_assignee")
+ @@index([tenantId,departmentId,teamId],map:"ix_work_tasks_scope")
+ @@index([tenantId,createdAt,id],map:"ix_work_tasks_feed")
+ @@map("work_tasks")
+}
+
+model WorkTaskHistory {
+ id String @id @default(uuid()) @db.Uuid
+ tenantId String @map("tenant_id") @db.Uuid
+ taskId String @map("task_id") @db.Uuid
+ actorMembershipId String @map("actor_membership_id") @db.Uuid
+ version Int
+ action String @db.VarChar(24)
+ details Json
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+ task WorkTask @relation(fields:[tenantId,taskId],references:[tenantId,id],onDelete:Cascade)
+ actor Membership @relation(fields:[tenantId,actorMembershipId],references:[tenantId,id],onDelete:NoAction)
+ @@unique([tenantId,taskId,version],map:"uq_work_task_history_version")
+ @@map("work_task_history")
 }
