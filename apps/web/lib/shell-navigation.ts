@@ -4,12 +4,12 @@ export const shellPages = [
 ] as const;
 
 export type ShellPage = typeof shellPages[number];
-export type SelectedShellResource = { type: 'channel' | 'conversation'; id: string };
+export type SelectedShellResource = { type: 'channel' | 'conversation' | 'announcement' | 'task'; id: string };
 export type ShellHistoryState = { motionexShell: true; tenantId: string; page: ShellPage; backStack: ShellPage[]; selectedResource: SelectedShellResource | null };
 const isSelectedResource = (value: unknown): value is SelectedShellResource => {
   if (!value || typeof value !== 'object') return false;
   const resource = value as Partial<SelectedShellResource>;
-  return (resource.type === 'channel' || resource.type === 'conversation')
+  return (resource.type === 'channel' || resource.type === 'conversation' || resource.type === 'announcement' || resource.type === 'task')
     && typeof resource.id === 'string'
     && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(resource.id);
 };
@@ -28,13 +28,15 @@ export function restoreShellNavigation(state: unknown, queryPage: string | null,
     : [];
   const resource = sameWorkspace && isSelectedResource(current.selectedResource) ? current.selectedResource : null;
   const selectedResource = page === 'messages' && resource?.type === 'conversation'
-    || page === 'channels' && resource?.type === 'channel' ? resource : null;
+    || page === 'channels' && resource?.type === 'channel'
+    || page === 'announcements' && resource?.type === 'announcement'
+    || page === 'tasks' && resource?.type === 'task' ? resource : null;
   return { page, backStack, selectedResource };
 }
 
 export function createShellHistoryState(tenantId: string, page: ShellPage, backStack: ShellPage[], selectedResource: SelectedShellResource | null = null): ShellHistoryState {
   const validSelection = isSelectedResource(selectedResource)
-    && (page === 'messages' && selectedResource.type === 'conversation' || page === 'channels' && selectedResource.type === 'channel')
+    && (page === 'messages' && selectedResource.type === 'conversation' || page === 'channels' && selectedResource.type === 'channel' || page === 'announcements' && selectedResource.type === 'announcement' || page === 'tasks' && selectedResource.type === 'task')
     ? selectedResource : null;
   return { motionexShell: true, tenantId, page, backStack: backStack.slice(-20), selectedResource: validSelection };
 }

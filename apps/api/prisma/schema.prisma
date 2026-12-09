@@ -619,6 +619,8 @@ model NotificationPreference {
  channelMessages Boolean @default(true) @map("channel_messages")
  meetingMessages Boolean @default(true) @map("meeting_messages")
  meetingInvites Boolean @default(true) @map("meeting_invites")
+ announcements Boolean @default(true)
+ tasks Boolean @default(true)
  sound Boolean @default(false)
  browser Boolean @default(false)
  tenant Organization @relation(fields:[tenantId],references:[id],onDelete:Cascade)
@@ -635,6 +637,8 @@ model NotificationJob {
  eventKey String @map("event_key") @db.VarChar(100)
  messageId String? @map("message_id") @db.Uuid
  meetingId String? @map("meeting_id") @db.Uuid
+ announcementId String? @map("announcement_id") @db.Uuid
+ taskId String? @map("task_id") @db.Uuid
  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
  retryAt DateTime @default(now()) @map("retry_at") @db.Timestamptz(6)
  attempts Int @default(0)
@@ -644,6 +648,10 @@ model NotificationJob {
  membership Membership @relation(fields:[tenantId,membershipId],references:[tenantId,id],onDelete:Cascade)
  message Message? @relation(fields:[tenantId,messageId],references:[tenantId,id],onDelete:Cascade)
  meeting Meeting? @relation(fields:[tenantId,meetingId],references:[tenantId,id],onDelete:Cascade)
+ announcement Announcement? @relation(fields:[tenantId,announcementId],references:[tenantId,id],onDelete:Cascade,map:"notification_jobs_announcement_fkey")
+ task WorkTask? @relation(fields:[tenantId,taskId],references:[tenantId,id],onDelete:Cascade,map:"notification_jobs_task_fkey")
+ @@index([tenantId,announcementId],map:"notification_jobs_announcement_idx")
+ @@index([tenantId,taskId],map:"notification_jobs_task_idx")
  @@unique([tenantId,membershipId,eventKey])
  @@index([tenantId,state,retryAt,id],map:"notification_jobs_pending_idx")
  @@index([tenantId,membershipId,state,createdAt(sort:Desc),id(sort:Desc)],map:"notification_jobs_inbox_idx")
@@ -671,6 +679,7 @@ model Announcement {
  author Membership @relation(fields:[tenantId,authorMembershipId],references:[tenantId,id],onDelete:NoAction,map:"announcements_tenant_author_fkey")
  targets AnnouncementTarget[]
  recipients AnnouncementRecipient[]
+ notificationJobs NotificationJob[]
  @@unique([tenantId,id],map:"uq_announcements_tenant_id")
  @@index([tenantId,status,scheduledAt],map:"ix_announcements_due")
  @@index([tenantId,createdAt,id],map:"ix_announcements_feed")
@@ -728,6 +737,7 @@ model WorkTask {
  department Department? @relation(fields:[tenantId,departmentId],references:[tenantId,id],onDelete:NoAction)
  team Team? @relation(fields:[tenantId,departmentId,teamId],references:[tenantId,departmentId,id],onDelete:NoAction)
  history WorkTaskHistory[]
+ notificationJobs NotificationJob[]
  @@unique([tenantId,id],map:"uq_work_tasks_tenant_id")
  @@index([tenantId,assigneeMembershipId,status],map:"ix_work_tasks_assignee")
  @@index([tenantId,departmentId,teamId],map:"ix_work_tasks_scope")

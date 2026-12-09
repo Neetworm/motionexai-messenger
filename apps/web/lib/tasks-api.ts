@@ -9,6 +9,7 @@ export class TasksApi {
   if(data.tenantId!==this.tenantId||('items' in data&&Array.isArray(data.items)&&data.items.some(x=>'tenantId' in x&&x.tenantId!==this.tenantId)))throw new Error('Workspace response mismatch');return data;
  },signal);}
  list(filter:TaskFilter={},signal?:AbortSignal){const q=new URLSearchParams();for(const [key,value] of Object.entries({...filter,limit:filter.limit??20}))if(value!==undefined&&value!=='')q.set(key,String(value));return this.request<TaskPage>(`/tasks?${q}`,'GET',undefined,signal);}
+ async get(id:string,signal?:AbortSignal){const result=await this.request<TaskView>(`/tasks/${encodeURIComponent(id)}`,'GET',undefined,signal);if(result.id!==id)throw new Error('Resource response mismatch');return result;}
  options(signal?:AbortSignal){return this.request<TaskOptions>('/tasks/options','GET',undefined,signal);}
  create(body:TaskInput,signal?:AbortSignal){return this.request<TaskView>('/tasks','POST',body,signal);}
  edit(id:string,body:TaskInput&{version:number},signal?:AbortSignal){return this.request<TaskView>(`/tasks/${encodeURIComponent(id)}`,'PATCH',body,signal);}

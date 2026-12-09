@@ -3,6 +3,8 @@ import type { NotificationJob, Prisma } from '@prisma/client';
 import { DEFAULT_NOTIFICATION_PREFERENCES, parseRole, type NotificationKind, type NotificationPage, type NotificationPreferences, type NotificationView } from '@motionexai/contracts';
 import { PrismaService } from '../database/prisma.service';
 import { RbacService,type CurrentActorContext,type ActorContext } from '../auth/rbac.service';
+import {enterpriseTarget,enterpriseFilters} from './enterprise-access';
+import {loadScope} from '../announcements/scope';
 import { conversationEligible } from './notification-intents';
 import { parseCursor,parsePreferences,preferenceAllows,uuid } from './policy';
 export type NotificationActor=ActorContext & {sessionId:string};
@@ -18,9 +20,10 @@ export class NotificationsService implements OnModuleInit,OnModuleDestroy {
  onModuleDestroy(){this.closed=true;if(this.timer)clearInterval(this.timer);this.listeners.clear();}
  private warn(){if(Date.now()-this.lastWarn>60000){this.lastWarn=Date.now();this.logger.warn('Notification processing will retry; inspect database availability');}}
  private async actor<T>(actor:NotificationActor,fn:(tx:Prisma.TransactionClient,a:CurrentActorContext)=>Promise<T>){return this.db.transactionWithTenant(actor.tenantId,async tx=>{const a=await this.rbac.currentActor(tx,actor);const s=await tx.session.findFirst({where:{id:actor.sessionId,userId:a.userId,currentTenantId:a.tenantId,revokedAt:null,expiresAt:{gt:new Date()}},select:{id:true}});if(!s)throw new ForbiddenException('Active workspace session required');return fn(tx,a);});}
- private async prefs(tx:Prisma.TransactionClient,a:CurrentActorContext):Promise<NotificationPreferences>{const p=await tx.notificationPreference.findUnique({where:{tenantId_membershipId:{tenantId:a.tenantId,membershipId:a.membershipId}}});if(!p)return {...DEFAULT_NOTIFICATION_PREFERENCES};const {directMessages,channelMessages,meetingMessages,meetingInvites,sound,browser}=p;return {directMessages,channelMessages,meetingMessages,meetingInvites,sound,browser};}
- private async target(tx:Prisma.TransactionClient,a:CurrentActorContext,row:NotificationJob):Promise<NotificationView['target']|null>{
+ private async prefs(tx:Prisma.TransactionClient,a:CurrentActorContext):Promise<NotificationPreferences>{const p=await tx.notificationPreference.findUnique({where:{tenantId_membershipId:{tenantId:a.tenantId,membershipId:a.membershipId}}});if(!p)return {...DEFAULT_NOTIFICATION_PREFERENCES};const {directMessages,channelMessages,meetingMessages,meetingInvites,announcements,tasks,sound,browser}=p;return {directMessages,channelMessages,meetingMessages,meetingInvites,announcements,tasks,sound,browser};}
+ private async target(tx:Prisma.TransactionClient,a:CurrentActorContext,row:NotificationJob,scope?:Awaited<ReturnType<typeof loadScope>>):Promise<NotificationView['target']|null>{
   if(row.tenantId!==a.tenantId||row.membershipId!==a.membershipId)return null;
+  if(row.announcementId||row.taskId)return enterpriseTarget(tx,a,row,scope);
   if(row.messageId){const m=await tx.message.findFirst({where:{tenantId:a.tenantId,id:row.messageId},include:{conversation:true}});if(!m||!await conversationEligible(tx,a,m.conversation))return null;const meeting=m.conversation.kind==='meeting'?await tx.meeting.findFirst({where:{tenantId:a.tenantId,conversationId:m.conversationId},select:{id:true}}):null;return {type:'conversation',conversationId:m.conversationId,messageId:m.id,...(meeting?{meetingId:meeting.id}:{})};}
   if(row.meetingId){const p=await tx.meetingParticipant.findFirst({where:{tenantId:a.tenantId,meetingId:row.meetingId,membershipId:a.membershipId,response:{not:'removed'}},include:{meeting:true}});if(!p||p.meeting.status==='cancelled'||(row.kind==='missed_call'&&p.response!=='missed'))return null;return {type:'meeting',meetingId:p.meetingId};}return null;
  }
@@ -31,10 +34,11 @@ export class NotificationsService implements OnModuleInit,OnModuleDestroy {
    const candidates=await tx.conversation.findMany({where:{tenantId:a.tenantId,messages:{some:{notificationJobs:{some:own}}}}});
    const ids:string[]=[];for(const c of candidates)if(await conversationEligible(tx,a,c))ids.push(c.id);
    const meetings={tenantId:a.tenantId,status:{not:'cancelled'}};
-   const base:Prisma.NotificationJobWhereInput={...own,OR:[{message:{is:{tenantId:a.tenantId,conversationId:{in:ids}}}},{kind:'meeting_invite',meeting:{is:{...meetings,participants:{some:{membershipId:a.membershipId,response:{not:'removed'}}}}}},{kind:'missed_call',meeting:{is:{...meetings,participants:{some:{membershipId:a.membershipId,response:'missed'}}}}}]};
+   const scope=await loadScope(tx,a.tenantId);const enterprise=enterpriseFilters(a,scope);
+   const base:Prisma.NotificationJobWhereInput={...own,OR:[...enterprise,{message:{is:{tenantId:a.tenantId,conversationId:{in:ids}}}},{kind:'meeting_invite',meeting:{is:{...meetings,participants:{some:{tenantId:a.tenantId,membershipId:a.membershipId,response:{not:'removed'}}}}}},{kind:'missed_call',meeting:{is:{...meetings,participants:{some:{tenantId:a.tenantId,membershipId:a.membershipId,response:'missed'}}}}}]};
    const unread=await tx.notificationJob.count({where:{AND:[base,{readAt:null}]}});
    const rows=await tx.notificationJob.findMany({where:{AND:[base,...(unreadOnly?[{readAt:null}]:[]),...(parsed?[{OR:[{createdAt:{lt:parsed.createdAt}},{createdAt:parsed.createdAt,id:{lt:parsed.id}}]}]:[])]},orderBy:[{createdAt:'desc'},{id:'desc'}],take:51});
-   const items:NotificationView[]=[];for(const row of rows.slice(0,50)){const target=await this.target(tx,a,row);if(target)items.push(this.view(row,target));}
+   const items:NotificationView[]=[];for(const row of rows.slice(0,50)){const target=await this.target(tx,a,row,scope);if(target)items.push(this.view(row,target));}
    const last=rows[49];return {tenantId:a.tenantId,items,unread,nextCursor:rows.length>50&&last?`${last.createdAt.toISOString()}|${last.id}`:null,preferences:await this.prefs(tx,a)};});}
 
  async read(actor:NotificationActor,id:string):Promise<NotificationView>{if(!uuid.test(id))throw new NotFoundException('Notification not found');const result=await this.actor(actor,async(tx,a)=>{const row=await tx.notificationJob.findFirst({where:{id,tenantId:a.tenantId,membershipId:a.membershipId,state:'ready'}});const target=row&&await this.target(tx,a,row);if(!row||!target)throw new NotFoundException('Notification not found');if(!row.readAt){row.readAt=new Date();await tx.notificationJob.updateMany({where:{id,tenantId:a.tenantId,membershipId:a.membershipId,readAt:null},data:{readAt:row.readAt}});}return this.view(row,target);});this.changed(actor);return result;}

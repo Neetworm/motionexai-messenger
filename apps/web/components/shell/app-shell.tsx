@@ -34,6 +34,8 @@ export function AppShell() {
     const [mobile, setMobile] = React.useState(false);
     const [selectedChannel, setSelectedChannel] = React.useState('');
     const [selectedConversation, setSelectedConversation] = React.useState('');
+    const [selectedAnnouncement, setSelectedAnnouncement] = React.useState('');
+    const [selectedTask, setSelectedTask] = React.useState('');
     const [selectedMeeting, setSelectedMeeting] = React.useState('');
     const [messageMembership, setMessageMembership] = React.useState('');
     const [department, setDepartment] = React.useState('');
@@ -58,6 +60,8 @@ export function AppShell() {
         setBackStack(restoredStack);
         setSelectedChannel(selectedResource?.type === 'channel' ? selectedResource.id : '');
         setSelectedConversation(selectedResource?.type === 'conversation' ? selectedResource.id : '');
+        setSelectedAnnouncement(selectedResource?.type === 'announcement' ? selectedResource.id : '');
+        setSelectedTask(selectedResource?.type === 'task' ? selectedResource.id : '');
         writeState(restoredPage, restoredStack, selectedResource);
         const onPopState = (event: PopStateEvent) => {
             const restored = restoreShellNavigation(event.state, new URL(window.location.href).searchParams.get('page'), tenantId);
@@ -65,6 +69,8 @@ export function AppShell() {
             setBackStack(restored.backStack);
             setSelectedChannel(restored.selectedResource?.type === 'channel' ? restored.selectedResource.id : '');
             setSelectedConversation(restored.selectedResource?.type === 'conversation' ? restored.selectedResource.id : '');
+            setSelectedAnnouncement(restored.selectedResource?.type === 'announcement' ? restored.selectedResource.id : '');
+            setSelectedTask(restored.selectedResource?.type === 'task' ? restored.selectedResource.id : '');
         };
         window.addEventListener('popstate', onPopState);
         return () => window.removeEventListener('popstate', onPopState);
@@ -96,7 +102,7 @@ export function AppShell() {
     const clearSelectedResource = React.useCallback(() => {
         const current = restoreShellNavigation(window.history.state, new URL(window.location.href).searchParams.get('page'), tenantId);
         window.history.replaceState(mergeShellHistoryState(window.history.state, tenantId, current.page, current.backStack, null), '', window.location.href);
-        setSelectedChannel(''); setSelectedConversation('');
+        setSelectedChannel(''); setSelectedConversation(''); setSelectedAnnouncement(''); setSelectedTask('');
     }, [tenantId]);
     const onConversationSelection = React.useCallback((id: string | null) => {
         setSelectedConversation(id ?? '');
@@ -149,6 +155,10 @@ export function AppShell() {
         return; if (next === page && resource) {
         window.history.replaceState(mergeShellHistoryState(window.history.state, tenantId, next, backStack, resource), '', shellPageHref(window.location.href, next));
         setSelectedChannel(resource.type === 'channel' ? resource.id : ''); setSelectedConversation(resource.type === 'conversation' ? resource.id : '');
+        setSelectedAnnouncement(resource.type === 'announcement' ? resource.id : ''); setSelectedTask(resource.type === 'task' ? resource.id : '');
+    } else if (next === page) {
+        window.history.replaceState(mergeShellHistoryState(window.history.state, tenantId, next, backStack, null), '', shellPageHref(window.location.href, next));
+        setSelectedChannel(''); setSelectedConversation(''); setSelectedAnnouncement(''); setSelectedTask('');
     } else if (next !== page) {
         const nextStack = [...backStack.slice(-19), page];
         window.history.pushState(mergeShellHistoryState(window.history.state, tenantId, next, nextStack, resource), '', shellPageHref(window.location.href, next));
@@ -156,6 +166,8 @@ export function AppShell() {
         setPage(next);
         setSelectedChannel(resource?.type === 'channel' ? resource.id : '');
         setSelectedConversation(resource?.type === 'conversation' ? resource.id : '');
+        setSelectedAnnouncement(resource?.type === 'announcement' ? resource.id : '');
+        setSelectedTask(resource?.type === 'task' ? resource.id : '');
         setNotice('');
         setMutationError('');
         setInvitation(null);
@@ -190,7 +202,7 @@ export function AppShell() {
         {mutationError && <div className="mb-4"><Failure message={mutationError}/></div>}
         {busy && <div className="mb-4"><Loading>Saving to the server…</Loading></div>}
         {readError ? <Failure message={readError} retry={refresh}/> : !data ? <Loading>Loading verified workspace records…</Loading> : <fieldset disabled={busy} className="min-w-0 border-0 p-0">
-          <NotificationsWorkspace visible={page === 'notifications'} onShow={() => navigate('notifications')} onOpen={target => { if (target.type === 'meeting' || target.meetingId) { setSelectedMeeting(target.type === 'meeting' ? target.meetingId : target.meetingId!); navigate('meetings'); } else openConversation(target.conversationId); }}/>
+          <NotificationsWorkspace visible={page === 'notifications'} onShow={() => navigate('notifications')} onOpen={target => { if (target.type === 'meeting' || target.type === 'conversation' && target.meetingId) { setSelectedMeeting(target.type === 'meeting' ? target.meetingId : target.meetingId!); navigate('meetings'); } else if(target.type==='announcement')navigate('announcements',{type:'announcement',id:target.announcementId}); else if(target.type==='task')navigate('tasks',{type:'task',id:target.taskId}); else if(target.type==='conversation')openConversation(target.conversationId); }}/>
           <IncomingCalls data={data} onAccepted={id => { setSelectedMeeting(id); navigate('meetings'); }}/>
           {protectedPage && !admin ? <Empty>Your current role does not have access to this administration area.</Empty> : <>
             {page === 'home' && <Dashboard data={data} workspace={workspace} navigate={navigate} onChannel={openChannel}/>}
@@ -202,8 +214,8 @@ export function AppShell() {
             {page === 'channels' && <Channels data={data} api={api} mutate={mutate} selected={selectedChannel} onSelect={onChannelSelection} onAccessLost={channelAccessLost}/>}
             {page === 'messages' && <MessagingWorkspace membershipId={data.self.membershipId} workspaceData={data} initialConversationId={selectedConversation || undefined} initialMembershipId={messageMembership || undefined} onSelectionChange={onConversationSelection} onManageChannels={() => navigate('channels')}/>}
             {page === 'audit' && admin && <Audit data={data} api={api} onAccessLost={adminAccessLost}/>}
-            {page === 'announcements' && <AnnouncementsWorkspace key={`${tenantId}:${userId}:${data.self.role}`} data={data}/>}
-            {page === 'tasks' && <TasksWorkspace key={`${tenantId}:${userId}:${data.self.role}`} data={data}/>}
+            {page === 'announcements' && <AnnouncementsWorkspace key={`${tenantId}:${userId}:${data.self.role}`} data={data} selectedId={selectedAnnouncement} onClearSelection={()=>navigate('announcements')}/>}
+            {page === 'tasks' && <TasksWorkspace key={`${tenantId}:${userId}:${data.self.role}`} data={data} selectedId={selectedTask} onClearSelection={()=>navigate('tasks')}/>}
             {page === 'meetings' && <MeetingsWorkspace data={data} initialMeetingId={selectedMeeting}/>}
             {page !== 'meetings' && page !== 'notifications' && isPreviewPage(page) && <PreviewWorkspace page={page} data={data} workspace={workspace} navigate={navigate} onChannel={openChannel} onSwitchWorkspace={auth.openWorkspacePicker} onConversation={openConversation} onEmployee={openEmployee} onStructure={openStructure}/>}
           </>}

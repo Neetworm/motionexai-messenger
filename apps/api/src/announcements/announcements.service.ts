@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { enqueueAnnouncementNotifications } from '../notifications/enterprise-intents';
 import type { Announcement, AnnouncementTarget, AnnouncementRecipient, Prisma } from '@prisma/client';
 import { AuditAction, type AnnouncementAction, type AnnouncementInput, type AnnouncementPage, type AnnouncementReport, type AnnouncementStatus, type AnnouncementView } from '@motionexai/contracts';
 import { PrismaService } from '../database/prisma.service';
@@ -70,6 +71,7 @@ export class AnnouncementsService implements OnModuleInit,OnModuleDestroy {
   const recipients=eligible(r,s);if(!recipients.length)throw new BadRequestException('No eligible recipients');
   await tx.announcementRecipient.createMany({data:recipients.map(membershipId=>({tenantId:a.tenantId,announcementId:r.id,membershipId}))});
   await tx.announcement.update({where:{id:r.id,tenantId:a.tenantId},data:{status:'published',publishedAt:now,version:{increment:1}}});
+  await enqueueAnnouncementNotifications(tx,a.tenantId,r.id,recipients);
   await this.audit.record(tx,a,AuditAction.AnnouncementPublished,r.id,{recipientCount:String(recipients.length)});
  }
  command(actor:ActorContext,id:string,raw:unknown){const x=input(()=>objectValue(raw));const action=x.action as AnnouncementAction;if(!['publish','schedule','archive','cancel','acknowledge'].includes(action))throw new BadRequestException('Invalid announcement action');const version=action==='acknowledge'?null:input(()=>versionValue(x.version));return this.run(actor,async(tx,a,s)=>{

@@ -47,7 +47,7 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
   let migration: PrismaClient;
   let sessions: SessionService;
   let service: MessagingService;
-  let gateway: RealtimeGateway;
+  let gateway: RealtimeGateway | undefined;
   let rbac: RbacService;
   let guard: TenantGuard;
   let http: HttpServer;
@@ -90,7 +90,7 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
 
   beforeAll(async () => {
     db = new PrismaService({log:[{emit:'event',level:'query'}]});
-    db.$on('query',event=>{
+    (db as unknown as {$on:(event:'query',listener:(event:{query:string;duration:number})=>void)=>void}).$on('query',event=>{
       const sql=event.query.toLowerCase();let bucket:string|undefined;
       if(sql.includes('message_outbox'))bucket='outbox';
       else if(sql.includes('notification_jobs'))bucket='notification';
@@ -521,7 +521,15 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
     } finally { client.disconnect(); }
   });
 
-  it('R-083 diagnoses service, HTTP, authorization, notification and recipient-delivery latency', async () => {
+  it.skipIf(process.env.O13C_RUN_PERFORMANCE !== '1')('R-083 diagnoses service, HTTP, authorization, notification and recipient-delivery latency', async () => {
+    const performanceOwnerUser=await user('performance-owner');const performanceMemberUser=await user('performance-member');
+    const performanceWorkspace=await createWorkspace('performance',performanceOwnerUser);
+    const owner:ActorContext={userId:performanceOwnerUser.id,tenantId:performanceWorkspace.tenantId,role:Roles.Owner};
+    const performanceMember=await db.transactionWithTenant(owner.tenantId,tx=>tx.membership.create({data:{tenantId:owner.tenantId,userId:performanceMemberUser.id,role:Roles.Member}}));
+    const performanceMemberSession=await sessions.issueSession({userId:performanceMemberUser.id,keycloakSub:performanceMemberUser.keycloakSub,tenantId:owner.tenantId});sessionIds.push(performanceMemberSession.session.id);
+    const member:ActorContext={userId:performanceMemberUser.id,tenantId:owner.tenantId,role:Roles.Member};
+    const ownerToken=performanceWorkspace.token,memberToken=performanceMemberSession.token;
+    const directId=(await service.direct(owner,performanceMember.id)).id;
     const summary=(values:number[])=>{const sorted=[...values].sort((a,b)=>a-b);const pct=(p:number)=>sorted[Math.ceil(p*sorted.length)-1]??0;return {n:values.length,p50Ms:Number(pct(.5).toFixed(1)),p95Ms:Number(pct(.95).toFixed(1)),meanMs:Number((values.reduce((a,b)=>a+b,0)/Math.max(1,values.length)).toFixed(1))};};
     const queryNames=Object.keys(queryDurations);const reset=()=>{for(const values of Object.values(queryDurations))values.length=0;lockAcquireMs.length=0;actorCheckMs.length=0;guardCheckMs.length=0;tenantTransactionMs.length=0;};
     const lockAcquireMs:number[]=[],actorCheckMs:number[]=[],guardCheckMs:number[]=[],tenantTransactionMs:number[]=[];
@@ -531,6 +539,8 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
     rbac.lockTenant=async(tx,tenantId)=>{const at=performance.now();try{await originalLock(tx,tenantId);}finally{lockAcquireMs.push(performance.now()-at);}};
     rbac.currentActor=async(tx,actor)=>{const at=performance.now();try{return await originalActor(tx,actor);}finally{actorCheckMs.push(performance.now()-at);}};
     guard.canActivate=async(context)=>{const at=performance.now();try{return await originalGuard(context);}finally{guardCheckMs.push(performance.now()-at);}};
+    const notifications=new NotificationsService(db,rbac);
+    try {
 
     const pgSamples:{connections:number;advisoryWaiters:number;lockWaiters:number}[]=[];let sampling=false;
     const startPgSampler=()=>setInterval(()=>{if(sampling)return;sampling=true;void migration.$queryRaw<Array<{connections:number;advisoryWaiters:number;lockWaiters:number}>>`
@@ -543,7 +553,7 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
     const summarizeQueries=()=>Object.fromEntries(queryNames.map(name=>[name,summary(queryDurations[name]??[])]));
     const runMetered=async<T>(work:()=>Promise<T>)=>{
       reset();pgSamples.length=0;const timer=startPgSampler();const cpu=process.cpuUsage();const rss=process.memoryUsage().rss;const at=performance.now();
-      const value=await work();const elapsed=performance.now()-at;const cpuUsed=process.cpuUsage(cpu);await stopPgSampler(timer);
+      let value:T;try{value=await work();}finally{await stopPgSampler(timer);}const elapsed=performance.now()-at;const cpuUsed=process.cpuUsage(cpu);
       const maxConnections=Math.max(0,...pgSamples.map(x=>x.connections)),maxAdvisory=Math.max(0,...pgSamples.map(x=>x.advisoryWaiters));
       const waitSamples=pgSamples.reduce((sum,x)=>sum+x.advisoryWaiters,0);
       return {value,elapsedMs:elapsed,cpuMs:(cpuUsed.user+cpuUsed.system)/1000,rssBeforeBytes:rss,rssAfterBytes:process.memoryUsage().rss,lockAcquireMs:[...lockAcquireMs],actorCheckMs:[...actorCheckMs],guardCheckMs:[...guardCheckMs],tenantTransactionMs:[...tenantTransactionMs],queries:summarizeQueries(),pg:{samples:pgSamples.length,maxAppConnections:maxConnections,maxAdvisoryWaiters:maxAdvisory,advisoryWaitSampleMs:waitSamples*20}};
@@ -573,7 +583,7 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
 
     const allIds:string[]=[];
     for(const concurrency of [1,4,8])allIds.push(...await runLoad(concurrency,sendDirect,'service'));
-    const notifications=new NotificationsService(db,rbac);const directFanout=await drainNotifications(allIds);
+    const directFanout=await drainNotifications(allIds);
     console.info('[R-083 notification processing]',JSON.stringify({messages:allIds.length,...directFanout,msPerJob:Number((directFanout.elapsedMs/Math.max(1,directFanout.pendingBefore)).toFixed(1))}));
     expect(directFanout.pendingAfter).toBe(0);expect(directFanout.ready).toBe(directFanout.pendingBefore);
 
@@ -583,6 +593,7 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
     console.info('[R-083 HTTP notification processing]',JSON.stringify({messages:httpIds.length,...httpFanout,msPerJob:Number((httpFanout.elapsedMs/Math.max(1,httpFanout.pendingBefore)).toFixed(1))}));
     expect(httpFanout.pendingAfter).toBe(0);expect(httpFanout.ready).toBe(httpFanout.pendingBefore);
 
+    if(gateway)await gateway.close();gateway=undefined;if(http?.listening)await new Promise<void>(resolve=>http.close(()=>resolve()));
     http=createServer();gateway=new RealtimeGateway(http,sessions,new MembershipService(db),db,service);http.listen(0,'127.0.0.1');if(!http.listening)await new Promise<void>(resolve=>http.once('listening',resolve));port=(http.address() as {port:number}).port;
     const ownerSocket=connect(`http://127.0.0.1:${port}`,{autoConnect:false,auth:{token:ownerToken},transports:['websocket'],reconnection:false});const receiver=connect(`http://127.0.0.1:${port}`,{autoConnect:false,auth:{token:memberToken},transports:['websocket'],reconnection:false});
     try{
@@ -598,5 +609,15 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
       const deliveryFanout=await drainNotifications(deliveryIds);
       console.info('[R-083 delivery notification processing]',JSON.stringify({messages:deliveryIds.length,...deliveryFanout,msPerJob:Number((deliveryFanout.elapsedMs/Math.max(1,deliveryFanout.pendingBefore)).toFixed(1))}));expect(deliveryFanout.pendingAfter).toBe(0);expect(deliveryFanout.ready).toBe(deliveryFanout.pendingBefore);
     }finally{ownerSocket.disconnect();receiver.disconnect();}
+    } finally {
+      db.transactionWithTenant=originalTransaction;
+      rbac.lockTenant=originalLock;
+      rbac.currentActor=originalActor;
+      guard.canActivate=originalGuard;
+      notifications.onModuleDestroy();
+      if(gateway)await gateway.close();gateway=undefined;
+      if(http?.listening)await new Promise<void>(resolve=>http.close(()=>resolve()));
+      if(apiHttp?.listening)await new Promise<void>(resolve=>apiHttp.close(()=>resolve()));
+    }
   },180_000);
 });

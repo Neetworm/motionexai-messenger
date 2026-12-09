@@ -12,6 +12,8 @@ export interface AnnouncementFixtures {
  verifyIsolation:()=>Promise<void>;
  /** Fixture-controlled mutations through accepted organization APIs. */
  suspendMember:()=>Promise<void>;reactivateMember:()=>Promise<void>;removeDepartmentMember:()=>Promise<void>;restoreDepartmentMember:()=>Promise<void>;
+ notificationCountForAnnouncement:(announcementId:string)=>Promise<number>;
+ cancellationAuditMetadata:(announcementId:string)=>Promise<string|null>;
 }
 const status=(n:number)=>(e:unknown)=>!!e&&typeof (e as {getStatus?:unknown}).getStatus==='function'&&(e as {getStatus:()=>number}).getStatus()===n;
 export async function runAnnouncementAcceptance(s:AnnouncementsService,f:AnnouncementFixtures){
@@ -36,6 +38,6 @@ export async function runAnnouncementAcceptance(s:AnnouncementsService,f:Announc
  const direct=await s.create(f.owner,{...base,audience:'employee',targetIds:[f.memberId]});await s.command(f.owner,direct.id,{action:'publish',version:direct.version});await assert.rejects(s.get(f.other,direct.id),status(404));
  const scheduled=await s.create(f.owner,{...base,audience:'employee',targetIds:[f.memberId],scheduledAt:new Date(Date.now()+2500).toISOString()});await s.command(f.owner,scheduled.id,{action:'schedule',version:scheduled.version});await assert.rejects(s.get(f.member,scheduled.id),status(404));
  await new Promise(resolve=>setTimeout(resolve,2600));await s.processTenant(f.owner.tenantId);await s.processTenant(f.owner.tenantId);assert.equal((await s.get(f.member,scheduled.id)).status,'published');assert.equal((await s.report(f.owner,scheduled.id)).recipientCount,1);
- const delayedAt=Date.now(),delayed=await s.create(f.owner,{...base,audience:'employee',targetIds:[f.memberId],scheduledAt:new Date(delayedAt+1500).toISOString(),acknowledgementDueAt:new Date(delayedAt+3000).toISOString()});await s.command(f.owner,delayed.id,{action:'schedule',version:delayed.version});await new Promise(resolve=>setTimeout(resolve,3500));await s.processTenant(f.owner.tenantId);await s.processTenant(f.owner.tenantId);assert.equal((await s.get(f.owner,delayed.id)).status,'cancelled');
+ const delayedAt=Date.now(),delayed=await s.create(f.owner,{...base,audience:'employee',targetIds:[f.memberId],scheduledAt:new Date(delayedAt+1500).toISOString(),acknowledgementDueAt:new Date(delayedAt+3000).toISOString()});await s.command(f.owner,delayed.id,{action:'schedule',version:delayed.version});await new Promise(resolve=>setTimeout(resolve,3500));await s.processTenant(f.owner.tenantId);await s.processTenant(f.owner.tenantId);assert.equal((await s.get(f.owner,delayed.id)).status,'cancelled');assert.equal(await f.notificationCountForAnnouncement(delayed.id),0);const cancellation=await f.cancellationAuditMetadata(delayed.id);assert.ok(cancellation);assert.equal((JSON.parse(cancellation!) as Record<string,string>).reason,'acknowledgement_deadline_elapsed');
  const first=await s.list(f.owner,undefined,'1');assert.equal(first.items.length,1);assert.ok(first.nextCursor);const next=await s.list(f.owner,first.nextCursor,'1');assert.notEqual(first.items[0].id,next.items[0].id);
 }

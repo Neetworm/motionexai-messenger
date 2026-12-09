@@ -101,6 +101,8 @@ describe.skipIf(!enabled)('O-12 announcement and task PostgreSQL acceptance', ()
       reactivateMember: async () => { await db.transactionWithTenant(member.tenantId, tx => tx.membership.update({ where: { id: memberId, tenantId: member.tenantId }, data: { status: 'active' } })); },
       removeDepartmentMember: async () => { await db.transactionWithTenant(member.tenantId, tx => tx.departmentMember.deleteMany({ where: { tenantId: member.tenantId, departmentId, membershipId: memberId } })); },
       restoreDepartmentMember: async () => { await db.transactionWithTenant(member.tenantId, tx => tx.departmentMember.create({ data: { tenantId: member.tenantId, departmentId, membershipId: memberId } })); },
+      notificationCountForAnnouncement: async announcementId => db.transactionWithTenant(owner.tenantId, tx => tx.notificationJob.count({ where: { tenantId: owner.tenantId, announcementId } })),
+      cancellationAuditMetadata: async announcementId => db.transactionWithTenant(owner.tenantId, async tx => (await tx.auditEvent.findFirst({ where: { tenantId: owner.tenantId, targetId: announcementId, action: 'announcement.cancelled' }, orderBy: { createdAt: 'desc' }, select: { metadata: true } }))?.metadata ?? null),
     });
   }, 60000);
 

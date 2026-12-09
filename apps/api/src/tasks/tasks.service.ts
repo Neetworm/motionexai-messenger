@@ -4,6 +4,7 @@ import {AuditAction,type AuditActionValue,type TaskAction,type TaskStatus,type T
 import {PrismaService} from '../database/prisma.service';
 import {RbacService,type ActorContext,type CurrentActorContext} from '../auth/rbac.service';
 import {AuditService} from '../auth/audit.service';
+import {enqueueTaskNotifications} from '../notifications/enterprise-intents';
 import {loadScope,scopeOptions} from './scope';
 import {adminRole,manages,managesPerson,canAssign,canManageTask,canReadTask,eligibleAssignee,nextTaskStatus,isOverdue,parseTask,parseTaskFilter,normalizeContext,taskActions,pageCursor,pageLimit,cursorFor,validId,versionValue,objectValue,type ScopeSnapshot,type TaskAccess} from './policy';
 const iso=(d:Date|null)=>d?.toISOString()??null;
@@ -21,7 +22,7 @@ export class TasksService {
  constructor(private readonly prisma:PrismaService,private readonly rbac:RbacService,private readonly audit:AuditService){}
  private run<T>(actor:ActorContext,fn:(tx:Prisma.TransactionClient,a:CurrentActorContext,s:ScopeSnapshot)=>Promise<T>):Promise<T>{return this.prisma.transactionWithTenant(actor.tenantId,async tx=>{const a=await this.rbac.currentActor(tx,actor);return fn(tx,a,await loadScope(tx,a.tenantId));});}
  private async row(tx:Prisma.TransactionClient,a:CurrentActorContext,id:string):Promise<WorkTask>{const r=await tx.workTask.findFirst({where:{tenantId:a.tenantId,id:idValue(id)}});if(!r)throw new NotFoundException('Task not found');return r;}
- private async record(tx:Prisma.TransactionClient,a:CurrentActorContext,r:WorkTask,action:TaskHistoryAction,details:Record<string,string|boolean|null>){await tx.workTaskHistory.create({data:{tenantId:a.tenantId,taskId:r.id,actorMembershipId:a.membershipId,version:r.version,action,details}});await this.audit.record(tx,a,eventAction[action],r.id,{version:String(r.version),status:r.status});}
+ private async record(tx:Prisma.TransactionClient,a:CurrentActorContext,r:WorkTask,action:TaskHistoryAction,details:Record<string,string|boolean|null>,scope:ScopeSnapshot){await tx.workTaskHistory.create({data:{tenantId:a.tenantId,taskId:r.id,actorMembershipId:a.membershipId,version:r.version,action,details}});await this.audit.record(tx,a,eventAction[action],r.id,{version:String(r.version),status:r.status});await enqueueTaskNotifications(tx,r,action,a.membershipId,scope);}
  options(actor:ActorContext):Promise<TaskOptions>{return this.run(actor,async(_tx,a,s)=>{const opt=scopeOptions(s,a),allowed=new Set(opt.membershipIds);return {...opt,scopes:[...s.departments.filter(d=>opt.departmentIds.includes(d.id)).map(d=>({kind:'department' as const,id:d.id,departmentId:null,membershipIds:d.members.filter(id=>allowed.has(id))})),...s.teams.filter(t=>opt.teamIds.includes(t.id)).map(t=>({kind:'team' as const,id:t.id,departmentId:t.departmentId,membershipIds:t.members.filter(id=>allowed.has(id))}))]};});}
  list(actor:ActorContext,raw:unknown):Promise<TaskPage>{const f=input(()=>parseTaskFilter(raw)),start=input(()=>pageCursor(f.cursor));return this.run(actor,async(tx,a,s)=>{
   const now=new Date(),items:TaskView[]=[];let position=start,more=false;const direction=f.sort==='newest'?'desc' as const:'asc' as const;
@@ -43,7 +44,7 @@ export class TasksService {
   if(!adminRole(a.role)&&a.role!=='manager')throw new ForbiddenException('Task assignment requires management authority');
   const v=input(()=>normalizeContext(s,requested));if(!canAssign(s,a,v))throw new ForbiddenException('Assignee or context outside your authorized scope');
   const r=await tx.workTask.create({data:{tenantId:a.tenantId,creatorMembershipId:a.membershipId,...fields(v),status:'open'}});
-  await this.record(tx,a,r,'created',{toStatus:r.status,assigneeMembershipId:r.assigneeMembershipId,dueAt:iso(r.dueAt),departmentId:r.departmentId,teamId:r.teamId,priority:r.priority,requiresApproval:r.requiresApproval});
+  await this.record(tx,a,r,'created',{toStatus:r.status,assigneeMembershipId:r.assigneeMembershipId,dueAt:iso(r.dueAt),departmentId:r.departmentId,teamId:r.teamId,priority:r.priority,requiresApproval:r.requiresApproval},s);
   return view(r,a,s,new Date());
  });}
  edit(actor:ActorContext,id:string,raw:unknown){const x=input(()=>objectValue(raw)),requested=input(()=>parseTask(x)),version=input(()=>versionValue(x.version));return this.run(actor,async(tx,a,s)=>{
@@ -53,7 +54,7 @@ export class TasksService {
   const v=input(()=>normalizeContext(s,requested));if(!canAssign(s,a,v))throw new ForbiddenException('Assignee or context outside your authorized scope');
   const reassigned=r.assigneeMembershipId!==v.assigneeMembershipId;
   const changed=await tx.workTask.update({where:{id:r.id,tenantId:a.tenantId,version},data:{...fields(v),status:reassigned?'open':r.status,version:{increment:1}}});
-  await this.record(tx,a,changed,reassigned?'reassigned':'edited',{fromStatus:r.status,toStatus:changed.status,fromAssignee:r.assigneeMembershipId,toAssignee:changed.assigneeMembershipId,fromDueAt:iso(r.dueAt),toDueAt:iso(changed.dueAt),fromDepartment:r.departmentId,toDepartment:changed.departmentId,fromTeam:r.teamId,toTeam:changed.teamId,fromPriority:r.priority,toPriority:changed.priority,titleChanged:r.title!==changed.title,descriptionChanged:r.description!==changed.description});
+  await this.record(tx,a,changed,reassigned?'reassigned':'edited',{fromStatus:r.status,toStatus:changed.status,fromAssignee:r.assigneeMembershipId,toAssignee:changed.assigneeMembershipId,fromDueAt:iso(r.dueAt),toDueAt:iso(changed.dueAt),fromDepartment:r.departmentId,toDepartment:changed.departmentId,fromTeam:r.teamId,toTeam:changed.teamId,fromPriority:r.priority,toPriority:changed.priority,titleChanged:r.title!==changed.title,descriptionChanged:r.description!==changed.description},s);
   return view(changed,a,s,new Date());
  });}
  command(actor:ActorContext,id:string,raw:unknown){const x=input(()=>objectValue(raw)),version=input(()=>versionValue(x.version)),action=x.action as TaskAction;if(!taskActions.includes(action))throw new BadRequestException('Invalid task action');return this.run(actor,async(tx,a,s)=>{
@@ -61,7 +62,7 @@ export class TasksService {
   if(r.version!==version)throw new ConflictException('Task changed; refresh before retrying');
   const next=nextTaskStatus(t,action,a.membershipId,manage,eligible);if(!next)throw new ForbiddenException('Task action is not permitted');
   const changed=await tx.workTask.update({where:{id:r.id,tenantId:a.tenantId,version},data:{status:next,version:{increment:1}}});
-  await this.record(tx,a,changed,historyAction[action],{fromStatus:r.status,toStatus:next});return view(changed,a,s,new Date());
+  await this.record(tx,a,changed,historyAction[action],{fromStatus:r.status,toStatus:next},s);return view(changed,a,s,new Date());
  });}
  history(actor:ActorContext,id:string,after:unknown,limit:unknown):Promise<TaskHistoryPage>{const take=input(()=>pageLimit(limit));const before=after===undefined?null:input(()=>{if(typeof after!=='string'||!/^\d{1,10}$/.test(after))throw new Error('Invalid history cursor');return versionValue(Number(after));});return this.run(actor,async(tx,a,s)=>{
   const r=await this.row(tx,a,id),t=access(r);if(!canReadTask(s,a,t))throw new NotFoundException('Task not found');const management=canManageTask(s,a,t);

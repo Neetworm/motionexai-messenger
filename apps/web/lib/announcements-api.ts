@@ -9,6 +9,7 @@ export class AnnouncementsApi {
   if(data.tenantId!==this.tenantId||('items' in data&&Array.isArray(data.items)&&data.items.some(x=>x.tenantId!==this.tenantId)))throw new Error('Workspace response mismatch');return data;
  },signal);}
  list(cursor?:string,signal?:AbortSignal){const q=new URLSearchParams({limit:'20',...(cursor?{cursor}:{})});return this.request<AnnouncementPage>(`/announcements?${q}`,'GET',undefined,signal);}
+ async get(id:string,signal?:AbortSignal){const result=await this.request<AnnouncementView>(`/announcements/${encodeURIComponent(id)}`,'GET',undefined,signal);if(result.id!==id)throw new Error('Resource response mismatch');return result;}
  options(signal?:AbortSignal){return this.request<AnnouncementOptions>('/announcements/options','GET',undefined,signal);}
  create(body:AnnouncementInput,signal?:AbortSignal){return this.request<AnnouncementView>('/announcements','POST',body,signal);}
  edit(id:string,body:AnnouncementInput&{version:number},signal?:AbortSignal){return this.request<AnnouncementView>(`/announcements/${encodeURIComponent(id)}`,'PATCH',body,signal);}

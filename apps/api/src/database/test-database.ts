@@ -2,7 +2,7 @@ import { PrismaClient } from '@prisma/client';
 
 /** Integration tests must explicitly opt into a disposable, purpose-named DB. */
 export const ISOLATED_DATABASE_PREFIXES = ['motionexai_o04a_', 'motionexai_test_'] as const;
-const FORBIDDEN_DATABASES = new Set(['motionexai', 'motionexai_demo_o04']);
+const FORBIDDEN_DATABASES = new Set(['motionexai', 'motionexai_demo_o04', 'motionexai_demo_o10', 'motionexai_demo_o12']);
 
 type DatabaseIdentity = {
   databaseName: string;
