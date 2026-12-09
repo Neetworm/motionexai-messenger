@@ -11,7 +11,7 @@
  * The user cannot assign roles; the backend sets the creator as owner.
  */
 import * as React from 'react';
-import { Building2, Loader2, AlertCircle, Check, Plus, X } from 'lucide-react';
+import { ArrowRight, Loader2, AlertCircle, Plus, X, Search, Sparkles } from 'lucide-react';
 import { useAuth } from '@/lib/auth-provider';
 import { AcceptInvitation } from '@/components/organization/accept-invitation';
 import {
@@ -23,7 +23,6 @@ import {
   CardHeader,
   CardTitle,
   CardDescription,
-  Badge,
   Avatar,
   getInitials,
 } from '@motionexai/ui';
@@ -42,9 +41,20 @@ export function OnboardingScreen({
   const [accepting, setAccepting] = React.useState(false);
   const [switchingId, setSwitchingId] = React.useState<string | null>(null);
   const [name, setName] = React.useState('');
+  const [workspaceQuery, setWorkspaceQuery] = React.useState('');
   const [nameError, setNameError] = React.useState<string | null>(null);
+  const createTrigger = React.useRef<HTMLButtonElement>(null);
+  const restoreCreateFocus = React.useRef(false);
+  React.useEffect(() => {
+    if (!showCreateForm && restoreCreateFocus.current) {
+      restoreCreateFocus.current = false;
+      createTrigger.current?.focus();
+    }
+  }, [showCreateForm]);
 
   const hasWorkspaces = workspaces.length > 0;
+  const query = workspaceQuery.trim().toLowerCase();
+  const visibleWorkspaces = workspaces.filter(w => !query || `${w.name} ${w.slug}`.toLowerCase().includes(query));
 
   const validateName = (value: string): string | null => {
     const trimmed = value.trim();
@@ -88,48 +98,46 @@ export function OnboardingScreen({
   };
 
   const handleCancelCreate = () => {
+    restoreCreateFocus.current = true;
     setShowCreateForm(false);
     setName('');
     setNameError(null);
   };
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-4 py-10">
-      <div className="w-full max-w-2xl animate-fade-in">
-        {/* Header */}
-        <div className="mb-8 flex items-center gap-3">
-          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
-            <Building2 className="h-5 w-5" />
-          </span>
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight">
-              {hasWorkspaces ? 'Choose a workspace' : 'Create your workspace'}
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              {identity
-                ? `Welcome, ${identity.displayName}.`
-                : 'Set up your collaboration space to get started.'}
-            </p>
+    <main className="premium-board premium-root">
+      <header className="premium-board-header">
+        <div className="premium-wordmark"><span className="premium-brand-mark"><Sparkles aria-hidden="true"/></span><span>MotionexAI <small>Messenger</small></span></div>
+        <div className="premium-board-header-label">Workspace board</div>
+        {identity && <div className="premium-board-identity"><Avatar className="h-10 w-10 shrink-0">{getInitials(identity.displayName)}</Avatar><div><strong>{identity.displayName}</strong><small>Signed in</small></div></div>}
+      </header>
+      <div className="premium-board-content">
+        <section className="premium-board-hero" aria-labelledby="board-title">
+          <div className="premium-aurora" aria-hidden="true"/>
+          <div className="premium-board-hero-copy"><span className="premium-eyebrow"><Sparkles size={15} aria-hidden="true"/> Your collaboration space</span>
+            <h1 id="board-title">{identity ? `Welcome back, ${identity.displayName}!` : 'Welcome to MotionexAI.'}</h1>
+            <p>{hasWorkspaces ? 'Choose a workspace to continue collaborating.' : 'Create your first workspace or accept an invitation to get started.'}</p>
           </div>
-        </div>
-
+        </section>
         {error ? (
-          <div className="mb-4 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+          <div role="alert" className="mb-4 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <p>{error}</p>
           </div>
         ) : null}
 
-        <div className="mb-5"><AcceptInvitation disabled={submitting || switchingId !== null} onBusyChange={setAccepting}/></div>
-        <div className="mb-4 flex flex-wrap gap-2">
+        <div className="premium-board-actions">
           <Button type="button" variant="outline" size="sm" disabled={accepting || submitting || switchingId !== null} onClick={() => void refreshWorkspaces().catch(err => setNameError(err instanceof Error ? err.message : 'Could not refresh workspaces.'))}>Refresh workspaces</Button>
           <Button type="button" variant="ghost" size="sm" disabled={accepting || submitting || switchingId !== null} onClick={() => void signOut()}>Use another account / sign out</Button>
         </div>
+        <section className="premium-board-invitation" aria-label="Accept an employee invitation">
+          <AcceptInvitation disabled={submitting || switchingId !== null} onBusyChange={setAccepting}/>
+        </section>
         {nameError && hasWorkspaces && !showCreateForm ? <p role="alert" className="mb-3 text-sm text-destructive">{nameError}</p> : null}
         {/* Show the creation form when requested, or when there are no
             workspaces yet. Form visibility is independent of submit state. */}
         {showCreateForm || !hasWorkspaces ? (
-          <Card>
+          <Card className="premium-board-form">
             <CardHeader>
               <div className="flex items-center justify-between">
                 <div>
@@ -156,6 +164,9 @@ export function OnboardingScreen({
                 <Label htmlFor="workspace-name">Workspace name</Label>
                 <Input
                   id="workspace-name"
+                  autoFocus={hasWorkspaces}
+                  aria-invalid={!!nameError}
+                  aria-describedby={nameError ? 'workspace-name-error' : undefined}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. MotionexAI Engineering"
@@ -166,7 +177,7 @@ export function OnboardingScreen({
                   autoComplete="off"
                 />
                 {nameError ? (
-                  <p className="text-sm text-destructive">{nameError}</p>
+                  <p id="workspace-name-error" role="alert" className="text-sm text-destructive">{nameError}</p>
                 ) : null}
               </div>
               <Button type="button" onClick={handleCreate} disabled={submitting || accepting} className="w-full">
@@ -185,47 +196,32 @@ export function OnboardingScreen({
             </CardContent>
           </Card>
         ) : (
-          <Card>
-            <CardHeader>
-              <CardTitle>Your workspaces</CardTitle>
-              <CardDescription>Select the workspace you&apos;d like to enter.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              {workspaces.map((w) => (
-                <button
-                  key={w.tenantId}
-                  type="button"
-                  onClick={() => void handleSwitch(w)}
-                  disabled={switchingId !== null || submitting || accepting}
-                  className="flex w-full items-center gap-3 rounded-lg border border-border bg-background p-4 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-60"
-                >
-                  <Avatar className="h-10 w-10">{getInitials(w.name)}</Avatar>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium">{w.name}</p>
-                    <p className="truncate text-xs text-muted-foreground">{w.slug}</p>
-                  </div>
-                  {w.role ? <Badge variant="secondary">{w.role}</Badge> : null}
-                  {switchingId === w.tenantId ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                  ) : (
-                    <Check className="h-4 w-4 text-muted-foreground" />
-                  )}
+          <section className="premium-board-workspaces" aria-labelledby="workspaces-title">
+            <div className="premium-board-section-head"><div><span className="premium-mini-label">Your organizations</span><h2 id="workspaces-title">Your workspaces</h2><p>Select an authorized workspace to enter.</p></div><Button ref={createTrigger} type="button" disabled={submitting || switchingId !== null || accepting} onClick={() => setShowCreateForm(true)}><Plus className="h-4 w-4"/> Create workspace</Button></div>
+            <label className="premium-board-search"><Search aria-hidden="true" size={19}/><span className="sr-only">Search workspaces</span><input type="search" placeholder="Search workspaces…" value={workspaceQuery} onChange={e => setWorkspaceQuery(e.target.value)}/></label>
+            <p className="premium-board-count" role="status">{visibleWorkspaces.length} of {workspaces.length} workspaces</p>
+            {switchingId && <p role="status" className="premium-board-count">Opening the selected workspace…</p>}
+            <div className="premium-workspace-grid">
+              {visibleWorkspaces.map(w => (
+                <button key={w.tenantId} type="button" onClick={() => void handleSwitch(w)} disabled={switchingId !== null || submitting || accepting} className={`premium-workspace-card premium-workspace-${workspaceColor(w.tenantId)}`}>
+                  <div className="premium-workspace-card-top"><span className="premium-workspace-initial">{getInitials(w.name)}</span>{w.role ? <span className="premium-workspace-role">{w.role}</span> : null}</div>
+                  <div className="premium-workspace-name"><strong>{w.name}</strong><small>{w.slug}</small></div>
+                  <span className="premium-workspace-open">{switchingId === w.tenantId ? <>Opening workspace… <Loader2 className="animate-spin" size={17} aria-hidden="true"/></> : <>Open workspace <ArrowRight size={17} aria-hidden="true"/></>}</span>
                 </button>
               ))}
-
-              <button
-                type="button"
-                onClick={() => setShowCreateForm(true)}
-                disabled={submitting || switchingId !== null || accepting}
-                className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border p-4 text-sm font-medium text-muted-foreground transition-colors hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-              >
-                <Plus className="h-4 w-4" />
-                Create a new workspace
-              </button>
-            </CardContent>
-          </Card>
+              <button type="button" onClick={() => setShowCreateForm(true)} disabled={submitting || switchingId !== null || accepting} className="premium-workspace-create"><span><Plus size={25} aria-hidden="true"/></span><strong>Create a new workspace</strong><small>Start a collaboration space</small></button>
+            </div>
+            {!visibleWorkspaces.length && <p className="premium-board-empty">No workspaces match your search. Try another name or slug.</p>}
+          </section>
         )}
       </div>
     </main>
   );
+}
+
+/** Deterministic visual identity only; not an authorization or data key. */
+function workspaceColor(id: string): number {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (Math.imul(hash, 31) + id.charCodeAt(i)) >>> 0;
+  return hash % 5;
 }

@@ -13,21 +13,21 @@ export function PageTitle({ title, detail, action }: {
     detail: string;
     action?: React.ReactNode;
 }) {
-    return <div className="mb-6 flex flex-wrap items-end justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-blue-600">Workspace · Organization</p><h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-900">{title}</h1><p className="mt-1 text-sm text-slate-500">{detail}</p></div>{action}</div>;
+    return <div className="premium-page-title mb-6 flex flex-wrap items-end justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[.2em] text-blue-600">Workspace · Organization</p><h1 className="mt-2 text-2xl font-semibold tracking-tight text-slate-900">{title}</h1><p className="mt-1 text-sm text-slate-500">{detail}</p></div>{action}</div>;
 }
 export function Panel({ title, detail, children }: {
     title: string;
     detail?: string;
     children: React.ReactNode;
 }) {
-    return <Card className="rounded-2xl border-slate-200/80 shadow-sm"><CardHeader><CardTitle className="text-base">{title}</CardTitle>{detail && <CardDescription>{detail}</CardDescription>}</CardHeader><CardContent className="space-y-4">{children}</CardContent></Card>;
+    return <Card className="premium-panel rounded-2xl border-slate-200/80 shadow-sm"><CardHeader><CardTitle className="text-base">{title}</CardTitle>{detail && <CardDescription>{detail}</CardDescription>}</CardHeader><CardContent className="space-y-4">{children}</CardContent></Card>;
 }
 export function Empty({ children }: {
     children: React.ReactNode;
-}) { return <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center text-sm text-slate-500">{children}</div>; }
+}) { return <div className="premium-empty rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-6 text-center text-sm text-slate-500">{children}</div>; }
 export function Loading({ children = 'Loading…' }: {
     children?: React.ReactNode;
-}) { return <p role="status" className="flex items-center gap-2 rounded-xl bg-blue-50 p-4 text-sm text-blue-700"><Loader2 className="h-4 w-4 animate-spin"/>{children}</p>; }
+}) { return <p role="status" className="premium-loading flex items-center gap-2 rounded-xl bg-blue-50 p-4 text-sm text-blue-700"><Loader2 className="h-4 w-4 animate-spin"/>{children}</p>; }
 export function Failure({ message, retry }: {
     message: string;
     retry?: () => void;

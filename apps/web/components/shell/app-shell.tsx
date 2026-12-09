@@ -19,8 +19,8 @@ import { TasksWorkspace } from '@/components/tasks/tasks-workspace';
 import { PreviewWorkspace, isPreviewPage, type PreviewPage } from '@/components/previews';
 import { mergeShellHistoryState, restoreShellNavigation, shellPageHref, type SelectedShellResource } from '@/lib/shell-navigation';
 type ShellPage = OrgPage | PreviewPage | 'announcements' | 'tasks';
-const mainNav = [{ id: 'announcements', label: 'Announcements', icon: Megaphone }, { id: 'tasks', label: 'Tasks', icon: ClipboardList }, { id: 'home', label: 'Home', icon: Home }, { id: 'directory', label: 'Directory', icon: Users }, { id: 'departments', label: 'Departments', icon: Building2 }, { id: 'teams', label: 'Teams', icon: Network }, { id: 'channels', label: 'Channels', icon: Hash }, { id: 'invitations', label: 'Invitations', icon: MailPlus }, { id: 'audit', label: 'Audit events', icon: ShieldCheck }] as const;
-const laterNav = [{ id: 'messages', label: 'Messages', icon: MessageSquare }, { id: 'meetings', label: 'Meetings', icon: Video }, { id: 'notifications', label: 'Notifications', icon: Bell }, { id: 'desktop', label: 'Desktop app', icon: Monitor }, { id: 'settings', label: 'Settings', icon: Settings }, { id: 'files', label: 'Files', icon: Files }, { id: 'search', label: 'Global search', icon: Search }] as const;
+const mainNav = [{ id: 'home', label: 'Home', icon: Home }, { id: 'messages', label: 'Messages', icon: MessageSquare }, { id: 'meetings', label: 'Meetings', icon: Video }, { id: 'announcements', label: 'Announcements', icon: Megaphone }, { id: 'tasks', label: 'Tasks', icon: ClipboardList }, { id: 'files', label: 'Files', icon: Files }, { id: 'notifications', label: 'Notifications', icon: Bell }, { id: 'search', label: 'Global search', icon: Search }, { id: 'directory', label: 'Directory', icon: Users }, { id: 'departments', label: 'Departments', icon: Building2 }, { id: 'teams', label: 'Teams', icon: Network }, { id: 'channels', label: 'Channels', icon: Hash }, { id: 'invitations', label: 'Invitations', icon: MailPlus }, { id: 'audit', label: 'Audit events', icon: ShieldCheck }] as const;
+const laterNav = [{ id: 'desktop', label: 'Desktop app', icon: Monitor }, { id: 'settings', label: 'Settings', icon: Settings }] as const;
 /** This shell is keyed by verified user + workspace in app/page.tsx. No tenant
  * data is placed in browser storage, including selected channels or invitations. */
 export function AppShell() {
@@ -32,6 +32,52 @@ export function AppShell() {
     const [page, setPage] = React.useState<ShellPage>('home');
     const [backStack, setBackStack] = React.useState<ShellPage[]>([]);
     const [mobile, setMobile] = React.useState(false);
+    const mobileMenuButton = React.useRef<HTMLButtonElement>(null);
+    const mobileCloseButton = React.useRef<HTMLButtonElement>(null);
+    const mobileNavigation = React.useRef<HTMLElement>(null);
+    const restoreMobileMenuFocus = React.useRef(false);
+    const closeMobileNavigation = React.useCallback(() => {
+        if (mobile) {
+            restoreMobileMenuFocus.current = true;
+            setMobile(false);
+        }
+    }, [mobile]);
+    React.useEffect(() => {
+        if (!mobile) {
+            if (restoreMobileMenuFocus.current) {
+                restoreMobileMenuFocus.current = false;
+                mobileMenuButton.current?.focus();
+            }
+            return;
+        }
+        restoreMobileMenuFocus.current = false;
+        mobileCloseButton.current?.focus();
+        const onMobileNavigationKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                closeMobileNavigation();
+                return;
+            }
+            if (event.key !== 'Tab')
+                return;
+            const focusable = Array.from(mobileNavigation.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? []).filter(element => element.getClientRects().length > 0);
+            if (!focusable.length)
+                return;
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            const active = document.activeElement;
+            if (event.shiftKey && (active === first || !mobileNavigation.current?.contains(active))) {
+                event.preventDefault();
+                last.focus();
+            }
+            else if (!event.shiftKey && (active === last || !mobileNavigation.current?.contains(active))) {
+                event.preventDefault();
+                first.focus();
+            }
+        };
+        document.addEventListener('keydown', onMobileNavigationKeyDown);
+        return () => document.removeEventListener('keydown', onMobileNavigationKeyDown);
+    }, [mobile, closeMobileNavigation]);
     const [selectedChannel, setSelectedChannel] = React.useState('');
     const [selectedConversation, setSelectedConversation] = React.useState('');
     const [selectedAnnouncement, setSelectedAnnouncement] = React.useState('');
@@ -171,7 +217,7 @@ export function AppShell() {
         setNotice('');
         setMutationError('');
         setInvitation(null);
-    } setMobile(false); };
+    } closeMobileNavigation(); };
     const openChannel = (id: string) => { if (busyRef.current)
         return; navigate('channels', { type: 'channel', id }); };
     const openConversation = (id: string) => { if (!busyRef.current) navigate('messages', { type: 'conversation', id }); };
@@ -184,19 +230,19 @@ export function AppShell() {
     const protectedPage = page === 'invitations' || page === 'audit';
     const nav = mainNav.filter(item => item.id !== 'audit' && item.id !== 'invitations' || admin);
     const pageName = [...mainNav, ...laterNav].find(n => n.id === page)?.label ?? 'Workspace';
-    return <div className="flex h-screen h-dvh min-h-0 overflow-hidden bg-[#f7f9fd] text-slate-900">
-    <aside className={`${mobile ? 'fixed inset-y-0 left-0 z-50 flex' : 'hidden'} w-[260px] shrink-0 flex-col border-r border-slate-200 bg-white lg:relative lg:flex`}>
-      <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-100 px-5"><button type="button" onClick={() => navigate('home')} disabled={busy} className="flex items-center gap-2.5 text-left"><span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-500 text-white"><Sparkles className="h-5 w-5"/></span><span><span className="block text-sm font-bold tracking-tight">MotionexAI</span><span className="block text-[10px] text-slate-400">MESSENGER</span></span></button><button type="button" aria-label="Close navigation" onClick={() => setMobile(false)} className="rounded-lg p-2 text-slate-500 lg:hidden"><X className="h-4 w-4"/></button></div>
-      <div className="border-b border-slate-100 p-3"><button type="button" disabled={busy} onClick={auth.openWorkspacePicker} className="flex w-full items-center gap-3 rounded-xl bg-slate-50 p-3 text-left hover:bg-blue-50 disabled:opacity-50"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-xs font-bold text-blue-700">{getInitials(workspace.name)}</span><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold">{workspace.name}</span><span className="block truncate text-[10px] text-slate-500">{data?.self.role ?? workspace.role} · Switch / join workspace</span></span><ChevronDown className="h-4 w-4 shrink-0 text-slate-400"/></button></div>
-      <div className="flex-1 overflow-y-auto scroll-thin px-3 py-4"><p className="px-3 pb-2 text-[10px] font-bold uppercase tracking-[.18em] text-slate-400">Workspace</p><nav aria-label="Workspace" className="space-y-1">{nav.map(n => <button type="button" key={n.id} aria-current={page === n.id ? 'page' : undefined} disabled={busy} onClick={() => navigate(n.id)} className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-semibold transition disabled:opacity-50 ${page === n.id ? 'bg-blue-50 text-blue-700' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'}`}><n.icon className="h-4 w-4"/>{n.label}</button>)}</nav>
-        <p className="mb-2 mt-6 px-3 text-[10px] font-bold uppercase tracking-[.18em] text-slate-400">Joined channels</p><div className="space-y-1">{data ? data.channels.filter(c => c.isJoined).map(c => <button key={c.channelId} type="button" disabled={busy} onClick={() => openChannel(c.channelId)} className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs hover:bg-blue-50 disabled:opacity-50 ${page === 'channels' && selectedChannel === c.channelId ? 'bg-blue-50 font-semibold text-blue-700' : 'text-slate-600'}`}>{c.visibility === 'private' ? <LockKeyhole className="h-3.5 w-3.5 shrink-0"/> : <Hash className="h-3.5 w-3.5 shrink-0"/>}<span className="truncate">{c.name}</span></button>) : <p className="px-3 text-xs text-slate-400">{readError ? 'Unavailable' : 'Loading…'}</p>}{data && !data.channels.some(c => c.isJoined) && <p className="px-3 text-xs text-slate-400">No joined channels.</p>}</div>
-        <p className="mb-2 mt-6 px-3 text-[10px] font-bold uppercase tracking-[.18em] text-slate-400">More</p><nav aria-label="Additional features" className="space-y-1">{laterNav.map(n => <button type="button" disabled={busy} key={n.id} onClick={() => navigate(n.id)} aria-current={page === n.id ? 'page' : undefined} className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-semibold disabled:opacity-50 ${page === n.id ? 'bg-blue-50 text-blue-700' : 'text-slate-500 hover:bg-slate-50'}`}><n.icon className="h-4 w-4"/>{n.label}{isPreviewPage(n.id) && n.id !== 'notifications' && <span className="ml-auto text-[9px] font-normal text-slate-400">Preview</span>}</button>)}</nav>
+    return <div className="premium-root premium-shell flex h-screen h-dvh min-h-0 overflow-hidden bg-[#f7f9fd] text-slate-900">
+    <aside ref={mobileNavigation} id="workspace-navigation" role={mobile ? 'dialog' : undefined} aria-modal={mobile ? true : undefined} aria-label={mobile ? 'Workspace navigation' : undefined} className={`premium-sidebar ${mobile ? 'fixed inset-y-0 left-0 z-50 flex' : 'hidden'} w-[260px] shrink-0 flex-col border-r border-slate-200 bg-white lg:relative lg:flex`}>
+      <div className="premium-sidebar-brand flex h-16 shrink-0 items-center justify-between border-b border-slate-100 px-5"><button type="button" onClick={() => navigate('home')} disabled={busy} className="flex items-center gap-2.5 text-left"><span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-500 text-white"><Sparkles className="h-5 w-5"/></span><span><span className="block text-sm font-bold tracking-tight">MotionexAI</span><span className="block text-[10px] text-slate-400">MESSENGER</span></span></button><button ref={mobileCloseButton} type="button" aria-label="Close navigation" onClick={closeMobileNavigation} className="rounded-lg p-2 text-slate-500 lg:hidden"><X className="h-4 w-4"/></button></div>
+      <div className="border-b border-slate-100 p-3"><button type="button" disabled={busy} onClick={auth.openWorkspacePicker} className="premium-workspace-switch flex w-full items-center gap-3 rounded-xl bg-slate-50 p-3 text-left hover:bg-blue-50 disabled:opacity-50"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-xs font-bold text-blue-700">{getInitials(workspace.name)}</span><span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold">{workspace.name}</span><span className="block truncate text-[10px] text-slate-500">{data?.self.role ?? workspace.role} · Switch / join workspace</span></span><ChevronDown className="h-4 w-4 shrink-0 text-slate-400"/></button></div>
+      <div className="flex-1 overflow-y-auto scroll-thin px-3 py-4"><p className="px-3 pb-2 text-[10px] font-bold uppercase tracking-[.18em] text-slate-400">Workspace</p><nav aria-label="Workspace" className="premium-nav space-y-1">{nav.map(n => <button type="button" key={n.id} aria-current={page === n.id ? 'page' : undefined} disabled={busy} onClick={() => navigate(n.id)} className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-semibold transition disabled:opacity-50 ${page === n.id ? 'bg-blue-50 text-blue-700' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'}`}><n.icon className="h-4 w-4"/>{n.label}</button>)}</nav>
+        <p className="mb-2 mt-6 px-3 text-[10px] font-bold uppercase tracking-[.18em] text-slate-400">Joined channels</p><div className="premium-nav premium-channel-nav space-y-1">{data ? data.channels.filter(c => c.isJoined).map(c => <button key={c.channelId} type="button" disabled={busy} onClick={() => openChannel(c.channelId)} aria-current={page === 'channels' && selectedChannel === c.channelId ? 'true' : undefined} className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs hover:bg-blue-50 disabled:opacity-50 ${page === 'channels' && selectedChannel === c.channelId ? 'bg-blue-50 font-semibold text-blue-700' : 'text-slate-600'}`}>{c.visibility === 'private' ? <LockKeyhole className="h-3.5 w-3.5 shrink-0"/> : <Hash className="h-3.5 w-3.5 shrink-0"/>}<span className="truncate">{c.name}</span></button>) : <p className="px-3 text-xs text-slate-400">{readError ? 'Unavailable' : 'Loading…'}</p>}{data && !data.channels.some(c => c.isJoined) && <p className="px-3 text-xs text-slate-400">No joined channels.</p>}</div>
+        <p className="mb-2 mt-6 px-3 text-[10px] font-bold uppercase tracking-[.18em] text-slate-400">More</p><nav aria-label="Additional features" className="premium-nav space-y-1">{laterNav.map(n => <button type="button" disabled={busy} key={n.id} onClick={() => navigate(n.id)} aria-current={page === n.id ? 'page' : undefined} className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-semibold disabled:opacity-50 ${page === n.id ? 'bg-blue-50 text-blue-700' : 'text-slate-500 hover:bg-slate-50'}`}><n.icon className="h-4 w-4"/>{n.label}{n.id === 'settings' && <span className="ml-auto text-[10px] font-normal text-slate-400">Partial preview</span>}</button>)}</nav>
       </div>
-      <div className="border-t border-slate-100 p-3"><div className="flex items-center gap-3 rounded-xl p-2"><Avatar className="h-9 w-9 shrink-0">{getInitials(auth.identity!.displayName)}</Avatar><div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold">{auth.identity!.displayName}</p><p className="truncate text-[10px] text-slate-500">{auth.identity!.email ?? 'Signed in'}</p></div><button type="button" disabled={busy} onClick={signOut} title="Sign out" aria-label="Sign out" className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"><LogOut className="h-4 w-4"/></button></div></div>
+      <div className="premium-sidebar-profile border-t border-slate-100 p-3"><div className="flex items-center gap-3 rounded-xl p-2"><Avatar className="h-9 w-9 shrink-0">{getInitials(auth.identity!.displayName)}</Avatar><div className="min-w-0 flex-1"><p className="truncate text-xs font-semibold">{auth.identity!.displayName}</p><p className="truncate text-[10px] text-slate-500">{auth.identity!.email ?? 'Signed in'}</p></div><button type="button" disabled={busy} onClick={signOut} title="Sign out" aria-label="Sign out" className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"><LogOut className="h-4 w-4"/></button></div></div>
     </aside>
-    {mobile && <button type="button" className="fixed inset-0 z-40 bg-slate-950/30 lg:hidden" onClick={() => setMobile(false)} aria-label="Close navigation overlay"/>}
-    <main className="flex min-w-0 flex-1 flex-col"><header className="flex min-h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 px-3 py-2 backdrop-blur sm:px-6"><div className="flex min-w-0 items-center gap-2"><button type="button" aria-label="Open navigation" onClick={() => setMobile(true)} className="rounded-lg p-2 text-slate-500 lg:hidden"><Menu className="h-4 w-4"/></button><button type="button" aria-label="Go back" disabled={busy || backStack.length === 0} onClick={back} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"><ArrowLeft className="h-4 w-4"/></button><div className="min-w-0"><p className="truncate text-xs font-semibold text-slate-800">{pageName}</p><p className="truncate text-[10px] text-slate-500">{workspace.name} · Local pilot</p></div></div><Button type="button" size="sm" variant="outline" disabled={busy || (!data && !readError)} onClick={() => { setNotice(''); setMutationError(''); refresh(); }}><RefreshCw className="h-4 w-4"/><span className="hidden sm:inline">Refresh workspace</span><span className="sr-only sm:hidden">Refresh workspace</span></Button></header>
-      <div className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-9">
+    {mobile && <button type="button" tabIndex={-1} className="fixed inset-0 z-40 bg-slate-950/30 lg:hidden" onClick={closeMobileNavigation} aria-label="Close navigation overlay"/>}
+    <main className="premium-shell-main flex min-w-0 flex-1 flex-col"><header className="premium-shell-header flex min-h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 px-3 py-2 backdrop-blur sm:px-6"><div className="flex min-w-0 items-center gap-2"><button ref={mobileMenuButton} type="button" aria-label="Open navigation" aria-expanded={mobile} aria-controls="workspace-navigation" onClick={() => setMobile(true)} className="rounded-lg p-2 text-slate-500 lg:hidden"><Menu className="h-4 w-4"/></button><button type="button" aria-label="Go back" disabled={busy || backStack.length === 0} onClick={back} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"><ArrowLeft className="h-4 w-4"/></button><div className="min-w-0"><p className="truncate text-base font-semibold text-slate-800">{pageName}</p><p className="truncate text-[10px] text-slate-500">{workspace.name} · Workspace</p></div></div><div className="premium-header-actions"><Button type="button" size="sm" variant="outline" disabled={busy || !data} onClick={() => navigate('search')} aria-label="Open global search"><Search className="h-4 w-4"/><span className="hidden xl:inline">Search workspace</span></Button><Button type="button" size="sm" variant="outline" disabled={busy || (!data && !readError)} onClick={() => { setNotice(''); setMutationError(''); refresh(); }}><RefreshCw className="h-4 w-4"/><span className="hidden sm:inline">Refresh workspace</span><span className="sr-only sm:hidden">Refresh workspace</span></Button></div></header>
+      <div className="min-h-0 flex-1 overflow-y-auto"><div className="premium-shell-content mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-9">
         {auth.error && <div className="mb-3"><Failure message={auth.error}/></div>}
         {notice && <p role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
         {mutationError && <div className="mb-4"><Failure message={mutationError}/></div>}
