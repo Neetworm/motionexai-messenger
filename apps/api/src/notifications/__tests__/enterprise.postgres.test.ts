@@ -88,4 +88,64 @@ describe.skipIf(!enabled)('O13B PostgreSQL notification acceptance',()=>{
   await expect(db.transactionWithTenant(owner.actor.tenantId,tx=>tx.notificationJob.create({data:{tenantId:owner.actor.tenantId,membershipId:member.id,kind:'announcement_published',announcementId:foreignDraft.id,eventKey:`test:${randomUUID()}`}}))).rejects.toThrow();
   expect(await db.notificationJob.findMany({where:{tenantId:owner.actor.tenantId}})).toEqual([]);
  },60000);
+ it('R-088 keeps database filters, direct access and worker eligibility aligned with current domain scope',async()=>{
+  const tenantId=owner.actor.tenantId;
+  await db.transactionWithTenant(tenantId,tx=>tx.departmentMember.createMany({data:[owner.id,admin.id].map(membershipId=>({tenantId,departmentId,membershipId}))}));
+  const announcement=await publish({audience:'department',targetIds:[departmentId]});
+  const task=await tasks.create(owner.actor,taskBase(member.id));
+  const ownerAssigned=await tasks.create(admin.actor,taskBase(owner.id));
+  const adminAssigned=await tasks.create(owner.actor,taskBase(admin.id));
+  let submitted=await tasks.command(member.actor,task.id,{action:'start',version:task.version});
+  submitted=await tasks.command(member.actor,task.id,{action:'submit',version:submitted.version});
+  await processNotifications();
+  const [announcementNotice]=await items(member,announcement.id),[memberTaskNotice]=await items(member,task.id);
+  const [ownerAssigneeNotice]=await items(owner,ownerAssigned.id),[adminAssigneeNotice]=await items(admin,adminAssigned.id);
+  const [ownerReviewNotice]=await items(owner,task.id),[adminReviewNotice]=await items(admin,task.id),[managerReviewNotice]=await items(manager,task.id);
+  expect([announcementNotice,memberTaskNotice,ownerAssigneeNotice,adminAssigneeNotice,ownerReviewNotice,adminReviewNotice,managerReviewNotice].every(Boolean)).toBe(true);
+  const workerTask=await tasks.create(owner.actor,taskBase(member.id));
+  const memberBeforeArchive=await list(member);expect(memberBeforeArchive.items.length).toBeLessThan(50);
+  await db.transactionWithTenant(tenantId,tx=>tx.department.update({where:{id:departmentId},data:{status:'archived'}}));
+  const memberAfterArchive=await list(member);
+  expect(await items(member,announcement.id)).toEqual([]);expect(await items(member,task.id)).toEqual([]);
+  const removedUnread=memberBeforeArchive.items.filter(n=>!n.readAt&&!memberAfterArchive.items.some(after=>after.id===n.id)).length;
+  expect(removedUnread).toBeGreaterThanOrEqual(2);expect(memberAfterArchive.unread).toBe(memberBeforeArchive.unread-removedUnread);
+  await expect(notifications.read(member.actor,announcementNotice.id)).rejects.toThrow();
+  await expect(notifications.read(member.actor,memberTaskNotice.id)).rejects.toThrow();
+  expect((await items(owner,ownerAssigned.id)).map(n=>n.id)).toContain(ownerAssigneeNotice.id);
+  expect((await items(admin,adminAssigned.id)).map(n=>n.id)).toContain(adminAssigneeNotice.id);
+  expect((await items(owner,task.id)).map(n=>n.id)).toContain(ownerReviewNotice.id);
+  expect((await items(admin,task.id)).map(n=>n.id)).toContain(adminReviewNotice.id);
+  expect(await items(manager,task.id)).toEqual([]);
+  await expect(notifications.read(manager.actor,managerReviewNotice.id)).rejects.toThrow();
+  await expect(notifications.read(other.actor,managerReviewNotice.id)).rejects.toThrow();
+  await processNotifications();
+  const pendingWorker=await db.transactionWithTenant(tenantId,tx=>tx.notificationJob.findFirstOrThrow({where:{tenantId,taskId:workerTask.id,membershipId:member.id}}));
+  expect(pendingWorker.state).toBe('suppressed');
+  await db.transactionWithTenant(tenantId,tx=>tx.department.update({where:{id:departmentId},data:{status:'active'}}));
+
+  const team=await db.transactionWithTenant(tenantId,tx=>tx.team.create({data:{tenantId,departmentId,name:`O14R archived ${randomUUID()}`} }));
+  await db.transactionWithTenant(tenantId,async tx=>{await tx.teamMember.createMany({data:[member.id,admin.id].map(membershipId=>({tenantId,teamId:team.id,membershipId}))});await tx.teamManager.create({data:{tenantId,teamId:team.id,membershipId:manager.id}});});
+  const teamTask=await tasks.create(owner.actor,{...taskBase(member.id),teamId:team.id});
+  const teamAdminTask=await tasks.create(owner.actor,{...taskBase(admin.id),teamId:team.id});
+  await processNotifications();const [teamNotice]=await items(member,teamTask.id),[teamAdminNotice]=await items(admin,teamAdminTask.id);
+  expect(teamNotice).toBeDefined();expect(teamAdminNotice).toBeDefined();
+  await db.transactionWithTenant(tenantId,tx=>tx.team.update({where:{id:team.id},data:{status:'archived'}}));
+  expect(await items(member,teamTask.id)).toEqual([]);await expect(notifications.read(member.actor,teamNotice.id)).rejects.toThrow();
+  expect((await items(admin,teamAdminTask.id)).map(n=>n.id)).toContain(teamAdminNotice.id);
+  await db.transactionWithTenant(tenantId,tx=>tx.team.update({where:{id:team.id},data:{status:'active'}}));
+
+  const transferred=await tasks.create(owner.actor,taskBase(member.id));
+  let review=await tasks.command(member.actor,transferred.id,{action:'start',version:transferred.version});
+  review=await tasks.command(member.actor,transferred.id,{action:'submit',version:review.version});await processNotifications();
+  const [formerManagerNotice]=await items(manager,transferred.id);expect(formerManagerNotice).toBeDefined();
+  await db.transactionWithTenant(tenantId,async tx=>{await tx.departmentManager.deleteMany({where:{tenantId,departmentId,membershipId:manager.id}});await tx.departmentManager.create({data:{tenantId,departmentId,membershipId:outsideManager.id}});});
+  expect(await items(manager,transferred.id)).toEqual([]);await expect(notifications.read(manager.actor,formerManagerNotice.id)).rejects.toThrow();
+  expect(await items(outsideManager,transferred.id)).toEqual([]);expect(await items(other,transferred.id)).toEqual([]);
+  await expect(notifications.read(other.actor,formerManagerNotice.id)).rejects.toThrow();
+
+  const suspendedTask=await tasks.create(owner.actor,taskBase(member.id));
+  await db.transactionWithTenant(tenantId,tx=>tx.membership.update({where:{tenantId,id:member.id},data:{status:'suspended'}}));
+  try{await processNotifications();const suppressed=await db.transactionWithTenant(tenantId,tx=>tx.notificationJob.findFirstOrThrow({where:{tenantId,taskId:suspendedTask.id,membershipId:member.id}}));expect(suppressed.state).toBe('suppressed');await expect(list(member)).rejects.toThrow();}
+  finally{await db.transactionWithTenant(tenantId,tx=>tx.membership.update({where:{tenantId,id:member.id},data:{status:'active'}}));}
+ },60000);
 });

@@ -30,7 +30,7 @@ export async function enterpriseTarget(tx:Prisma.TransactionClient,a:CurrentActo
  */
 export function enterpriseFilters(a:CurrentActorContext,scope:ScopeSnapshot):Prisma.NotificationJobWhereInput[]{
  const activeIds=scope.members.map(m=>m.id);
- const departmentContainsActor= (membershipId:string)=>({tenantId:a.tenantId,OR:[
+ const departmentContainsActor= (membershipId:string)=>({tenantId:a.tenantId,status:'active',OR:[
   {members:{some:{tenantId:a.tenantId,membershipId}}},
   {managers:{some:{tenantId:a.tenantId,membershipId,membership:{is:{tenantId:a.tenantId,status:'active',role:'manager'}}}}},
  ]});
@@ -51,9 +51,11 @@ export function enterpriseFilters(a:CurrentActorContext,scope:ScopeSnapshot):Pri
   ...scope.departments.map(d=>({departmentId:d.id,teamId:null,assigneeMembershipId:{in:d.members}})),
   ...scope.teams.map(t=>({departmentId:t.departmentId,teamId:t.id,assigneeMembershipId:{in:t.members}})),
  ]};
- const taskAssignee:Prisma.WorkTaskWhereInput={AND:[eligibleAssignee,{assigneeMembershipId:a.membershipId}]};
+ const taskAssignee:Prisma.WorkTaskWhereInput= a.role==='owner'||a.role==='admin'
+  ? {assigneeMembershipId:a.membershipId}
+  : {AND:[eligibleAssignee,{assigneeMembershipId:a.membershipId}]};
  const taskReviews:Prisma.WorkTaskWhereInput= a.role==='owner'||a.role==='admin'
-  ? {AND:[eligibleAssignee,{assigneeMembershipId:{not:a.membershipId}}]}
+  ? {assigneeMembershipId:{not:a.membershipId}}
   : {AND:[eligibleAssignee,{assigneeMembershipId:{not:a.membershipId}},{assignee:{is:{tenantId:a.tenantId,status:'active',role:'member'}}},{OR:[
     {teamId:{in:scope.teams.filter(t=>t.managers.includes(a.membershipId)).map(t=>t.id)}},
     {teamId:null,departmentId:{in:scope.departments.filter(d=>d.managers.includes(a.membershipId)).map(d=>d.id)}},

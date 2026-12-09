@@ -35,9 +35,13 @@ export class NotificationsService implements OnModuleInit,OnModuleDestroy {
    const ids:string[]=[];for(const c of candidates)if(await conversationEligible(tx,a,c))ids.push(c.id);
    const meetings={tenantId:a.tenantId,status:{not:'cancelled'}};
    const scope=await loadScope(tx,a.tenantId);const enterprise=enterpriseFilters(a,scope);
-   const base:Prisma.NotificationJobWhereInput={...own,OR:[...enterprise,{message:{is:{tenantId:a.tenantId,conversationId:{in:ids}}}},{kind:'meeting_invite',meeting:{is:{...meetings,participants:{some:{tenantId:a.tenantId,membershipId:a.membershipId,response:{not:'removed'}}}}}},{kind:'missed_call',meeting:{is:{...meetings,participants:{some:{tenantId:a.tenantId,membershipId:a.membershipId,response:'missed'}}}}}]};
-   const unread=await tx.notificationJob.count({where:{AND:[base,{readAt:null}]}});
-   const rows=await tx.notificationJob.findMany({where:{AND:[base,...(unreadOnly?[{readAt:null}]:[]),...(parsed?[{OR:[{createdAt:{lt:parsed.createdAt}},{createdAt:parsed.createdAt,id:{lt:parsed.id}}]}]:[])]},orderBy:[{createdAt:'desc'},{id:'desc'}],take:51});
+   const otherTargets:Prisma.NotificationJobWhereInput={OR:[{message:{is:{tenantId:a.tenantId,conversationId:{in:ids}}}},{kind:'meeting_invite',meeting:{is:{...meetings,participants:{some:{tenantId:a.tenantId,membershipId:a.membershipId,response:{not:'removed'}}}}}},{kind:'missed_call',meeting:{is:{...meetings,participants:{some:{tenantId:a.tenantId,membershipId:a.membershipId,response:'missed'}}}}}]};
+   const unreadCounts=await Promise.all([...enterprise.map(filter=>tx.notificationJob.count({where:{AND:[own,filter,{readAt:null}]}})),tx.notificationJob.count({where:{AND:[own,otherTargets,{readAt:null}]}})]);
+   const unread=unreadCounts.reduce((total,count)=>total+count,0);
+   const windowFilters:Prisma.NotificationJobWhereInput[]=[...(unreadOnly?[{readAt:null}]:[]),...(parsed?[{OR:[{createdAt:{lt:parsed.createdAt}},{createdAt:parsed.createdAt,id:{lt:parsed.id}}]}]:[])];
+   const orderBy:Prisma.NotificationJobOrderByWithRelationInput[]=[{createdAt:'desc'},{id:'desc'}];
+   const groups=await Promise.all([...enterprise.map(filter=>tx.notificationJob.findMany({where:{AND:[own,filter,...windowFilters]},orderBy,take:51})),tx.notificationJob.findMany({where:{AND:[own,otherTargets,...windowFilters]},orderBy,take:51})]);
+   const rows=groups.flat().sort((left,right)=>right.createdAt.getTime()-left.createdAt.getTime()||(right.id===left.id?0:right.id>left.id?1:-1)).slice(0,51);
    const items:NotificationView[]=[];for(const row of rows.slice(0,50)){const target=await this.target(tx,a,row,scope);if(target)items.push(this.view(row,target));}
    const last=rows[49];return {tenantId:a.tenantId,items,unread,nextCursor:rows.length>50&&last?`${last.createdAt.toISOString()}|${last.id}`:null,preferences:await this.prefs(tx,a)};});}
 

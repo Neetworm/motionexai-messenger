@@ -9,19 +9,69 @@ param(
 # an explicit precondition only when meetings/media are required.
 $ErrorActionPreference = 'Stop'
 $root = 'E:\0.Enterprise_Comunication_SaaS\motionexai-messenger'
+$runtimeDir = Join-Path $env:LOCALAPPDATA 'MotionexAI\o12-fd0ab8dd69cd43f881f2c4a99936dfe5'
+$runtimePath = Join-Path $runtimeDir 'runtime.json'
+$apiEnv = Join-Path $root 'apps\api\.env'
 $composeFile = Join-Path $root 'infra\docker\docker-compose.yml'
 $composeEnv = Join-Path $root 'infra\docker\.env'
 $coreStartup = Join-Path $root 'Start-MotionexAI-O13A.ps1'
+$readinessCheck = Join-Path $root 'scripts\check-o14-migration-readiness.cjs'
+$expectedDatabase = 'motionexai_demo_o12'
 
-if (-not $Migration14DatabasePromotionApproved) { throw 'Migration-14 startup requires Garvit approval of the isolated database promotion first.' }
-
-foreach ($path in @($composeFile, $composeEnv, $coreStartup)) {
+if (-not $Migration14DatabasePromotionApproved) { throw 'Migration-14 startup requires Garvit approval of the specific database promotion first.' }
+foreach ($path in @($runtimePath, $apiEnv, $coreStartup, $readinessCheck)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required local file is missing: $path" }
+}
+
+# Read protected local config in memory only. Runtime config selects the database;
+# the migration connection is rebound to that same database for a read-only ledger check.
+$runtime = Get-Content -LiteralPath $runtimePath -Raw | ConvertFrom-Json
+try { $runtimeDatabase = [uri]$runtime.DATABASE_URL } catch { throw 'Protected runtime database configuration is invalid.' }
+$migrationLine = Get-Content -LiteralPath $apiEnv | Where-Object { $_ -match '^\s*DATABASE_MIGRATION_URL\s*=' } | Select-Object -First 1
+if (-not $migrationLine) { throw 'Protected migration connection configuration is unavailable.' }
+$migrationValue = ($migrationLine -split '=', 2)[1].Trim().Trim('"').Trim("'")
+try { $migrationDatabase = [uri]$migrationValue } catch { throw 'Protected migration database configuration is invalid.' }
+if ($runtimeDatabase.Scheme -notin @('postgres','postgresql') -or $runtimeDatabase.Host -notin @('localhost','127.0.0.1') -or $runtimeDatabase.AbsolutePath.TrimStart('/') -ne $expectedDatabase -or [uri]::UnescapeDataString($runtimeDatabase.UserInfo.Split(':')[0]) -ne 'motionexai_app') {
+    throw 'Protected runtime configuration does not identify the expected restricted O-12 demonstration database.'
+}
+if ($migrationDatabase.Scheme -ne $runtimeDatabase.Scheme -or $runtimeDatabase.Host -notin @('localhost','127.0.0.1') -or $migrationDatabase.Host -notin @('localhost','127.0.0.1') -or $migrationDatabase.Port -ne $runtimeDatabase.Port -or [uri]::UnescapeDataString($migrationDatabase.UserInfo.Split(':')[0]) -ne 'motionexai_migrator') {
+    throw 'Protected migration configuration does not identify the matching local migrator connection.'
+}
+$migrationBuilder = [System.UriBuilder]::new($migrationDatabase)
+$migrationBuilder.Host = $runtimeDatabase.Host
+$migrationBuilder.Port = $runtimeDatabase.Port
+$migrationBuilder.Path = $runtimeDatabase.AbsolutePath
+$node = (Get-Command node.exe -ErrorAction Stop).Source
+$previous = @{}
+try {
+    foreach ($entry in @{
+        O14_PREFLIGHT_RUNTIME_DATABASE_URL = $runtimeDatabase.AbsoluteUri
+        O14_PREFLIGHT_MIGRATION_DATABASE_URL = $migrationBuilder.Uri.AbsoluteUri
+        O14_PREFLIGHT_EXPECTED_DATABASE = $expectedDatabase
+    }.GetEnumerator()) {
+        $previous[$entry.Key] = [Environment]::GetEnvironmentVariable($entry.Key, 'Process')
+        [Environment]::SetEnvironmentVariable($entry.Key, [string]$entry.Value, 'Process')
+    }
+    & $node $readinessCheck
+    $preflightExitCode = $LASTEXITCODE
+} finally {
+    foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process') }
+}
+if ($preflightExitCode -ne 0) { throw 'Migration-14 read-only schema preflight failed; application startup was not attempted.' }
+
+function Start-VerifiedO13A {
+    $powershell = (Get-Command powershell.exe -ErrorAction Stop).Source
+    $child = Start-Process -FilePath $powershell -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$coreStartup) -Wait -PassThru -WindowStyle Hidden
+    if ($child.ExitCode -ne 0) {
+        Write-Host "O-13A startup failed with exit code $($child.ExitCode)." -ForegroundColor Red
+        exit $child.ExitCode
+    }
+    Write-Host 'PASS: O-13A startup completed successfully.'
 }
 
 if ($Mode -eq 'CoreOnly') {
     Write-Host 'Mode: core-only. Meeting media readiness is not asserted.'
-    & $coreStartup
+    Start-VerifiedO13A
     exit 0
 }
 
@@ -29,8 +79,8 @@ $docker = (Get-Command docker.exe -ErrorAction Stop).Source
 $engine = & $docker info --format '{{.ServerVersion}}' 2>$null
 if ($LASTEXITCODE -ne 0 -or -not $engine) { throw 'Docker engine is unavailable; FullStack startup requires a healthy local LiveKit service.' }
 
-# Compose binds LiveKit ports to 127.0.0.1. This starts the existing local
-# service and volume configuration; it does not publish media outside the host.
+# Compose binds LiveKit ports to 127.0.0.1. This starts the local service and
+# volume configuration only after schema readiness; it does not expose media remotely.
 & $docker compose --profile livekit --env-file $composeEnv -f $composeFile up -d livekit
 if ($LASTEXITCODE -ne 0) { throw 'Could not start the local LiveKit service.' }
 
@@ -49,5 +99,5 @@ do {
 
 if (-not $ready) { throw 'LiveKit did not become healthy within two minutes; application startup was not attempted.' }
 Write-Host 'PASS: LiveKit is healthy for FullStack startup.'
-& $coreStartup
+Start-VerifiedO13A
 exit 0
