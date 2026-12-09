@@ -17,6 +17,7 @@ import { ChannelService } from '../../auth/channel.service';
 import { MessagingService } from '../messaging.service';
 import { MessagingController } from '../messaging.controller';
 import { RealtimeGateway } from '../realtime.gateway';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { TenantGuard } from '../../auth/tenant-guard';
 import { NotFoundException } from '@nestjs/common';
 import type { AuthedRequest } from '../../auth/tenant-guard';
@@ -47,6 +48,8 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
   let sessions: SessionService;
   let service: MessagingService;
   let gateway: RealtimeGateway;
+  let rbac: RbacService;
+  let guard: TenantGuard;
   let http: HttpServer;
   let apiHttp: HttpServer;
   let owner: ActorContext;
@@ -63,6 +66,7 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
   let foreignToken: string;
   let port: number;
   let apiPort: number;
+  const queryDurations:Record<string,number[]>={message:[],outbox:[],notification:[],conditionalAccess:[],membership:[]};
 
   async function user(label: string) {
     const row = await db.user.create({ data: {
@@ -85,14 +89,23 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
   }
 
   beforeAll(async () => {
-    db = new PrismaService();
+    db = new PrismaService({log:[{emit:'event',level:'query'}]});
+    db.$on('query',event=>{
+      const sql=event.query.toLowerCase();let bucket:string|undefined;
+      if(sql.includes('message_outbox'))bucket='outbox';
+      else if(sql.includes('notification_jobs'))bucket='notification';
+      else if(sql.includes('access_session_observations')||sql.includes('access_policies'))bucket='conditionalAccess';
+      else if(sql.includes('memberships')||sql.includes('organizations'))bucket='membership';
+      else if(sql.includes('messages')||sql.includes('conversations'))bucket='message';
+      if(bucket)queryDurations[bucket]!.push(event.duration);
+    });
     await db.$connect();
     migration = new PrismaClient({ datasourceUrl: process.env.DATABASE_MIGRATION_URL! });
     await migration.$connect();
     await assertIsolatedTestDatabase(db, migration);
     const config = { session: { secret: randomBytes(32).toString('hex'), ttlSeconds: 3600 } } as unknown as ConfigService;
     sessions = new SessionService(db, config);
-    const rbac = new RbacService();
+    rbac = new RbacService();
     service = new MessagingService(db, rbac);
     const audit = new AuditService(db);
     const channels = new ChannelService(db, rbac, audit);
@@ -121,7 +134,7 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
     generalChannelId = general.id;
     const privateChannel = await channels.create(owner, `private-${fixture.slice(0, 8)}`, null, 'private', null, null);
     privateChannelId = privateChannel.channelId;
-    const guard = new TenantGuard(sessions, new MembershipService(db), db);
+    guard = new TenantGuard(sessions, new MembershipService(db), db);
     const controller = new MessagingController(service);
     apiHttp = createServer((incoming, response) => {
       const request = incoming as AuthedRequest;
@@ -133,6 +146,11 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
         if (request.method === 'GET' && url.pathname === '/v1/messaging/unread-counts') return controller.unread(request);
         const detail = /^\/v1\/messaging\/conversations\/([^/]+)$/.exec(url.pathname);
         if (request.method === 'GET' && detail) return controller.get(request, detail[1]!);
+        const send = /^\/v1\/messaging\/conversations\/([^/]+)\/messages$/.exec(url.pathname);
+        if (request.method === 'POST' && send) {
+          let raw='';for await(const chunk of incoming)raw+=chunk;
+          return controller.send(request,send[1]!,JSON.parse(raw));
+        }
         throw new NotFoundException('Route not found');
       }).then(value => {
         response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -158,6 +176,8 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
       try {
         for (const tenantId of tenantIds) await migration.$transaction(async tx => {
           await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+          await tx.notificationJob.deleteMany({where:{tenantId}});
+          await tx.accessSessionObservation.deleteMany({where:{tenantId}});
           await tx.$executeRaw`DELETE FROM message_outbox WHERE tenant_id = ${tenantId}::uuid`;
           await tx.$executeRaw`DELETE FROM message_receipts WHERE tenant_id = ${tenantId}::uuid`;
           await tx.$executeRaw`DELETE FROM messages WHERE tenant_id = ${tenantId}::uuid`;
@@ -501,12 +521,82 @@ describe.skipIf(!hasDb)('O-08 messaging PostgreSQL and Socket.IO acceptance', ()
     } finally { client.disconnect(); }
   });
 
-  it('measures bounded same-tenant message transaction contention on synthetic fixtures', async () => {
-    const latencies:number[]=[];const started=performance.now();
-    for(let batch=0;batch<5;batch++)await Promise.all(Array.from({length:8},async(_,slot)=>{const at=performance.now();await service.send(owner,directId,randomUUID(),`R-035 synthetic ${batch}-${slot}`);latencies.push(performance.now()-at);}));
-    const elapsed=performance.now()-started;const sorted=[...latencies].sort((a,b)=>a-b);const percentile=(p:number)=>sorted[Math.ceil(p*sorted.length)-1]??0;
-    const identity=await db.$queryRaw<Array<{database:string}>>`SELECT current_database() AS database`;
-    console.info('[R-035 isolated contention]',JSON.stringify({database:identity[0]?.database,messages:latencies.length,concurrency:8,p50Ms:Math.round(percentile(.5)),p95Ms:Math.round(percentile(.95)),elapsedMs:Math.round(elapsed),throughputPerSecond:Number((latencies.length*1000/elapsed).toFixed(1))}));
-    expect(latencies).toHaveLength(40);
-  },30_000);
+  it('R-083 diagnoses service, HTTP, authorization, notification and recipient-delivery latency', async () => {
+    const summary=(values:number[])=>{const sorted=[...values].sort((a,b)=>a-b);const pct=(p:number)=>sorted[Math.ceil(p*sorted.length)-1]??0;return {n:values.length,p50Ms:Number(pct(.5).toFixed(1)),p95Ms:Number(pct(.95).toFixed(1)),meanMs:Number((values.reduce((a,b)=>a+b,0)/Math.max(1,values.length)).toFixed(1))};};
+    const queryNames=Object.keys(queryDurations);const reset=()=>{for(const values of Object.values(queryDurations))values.length=0;lockAcquireMs.length=0;actorCheckMs.length=0;guardCheckMs.length=0;tenantTransactionMs.length=0;};
+    const lockAcquireMs:number[]=[],actorCheckMs:number[]=[],guardCheckMs:number[]=[],tenantTransactionMs:number[]=[];
+    const originalLock=rbac.lockTenant.bind(rbac),originalActor=rbac.currentActor.bind(rbac),originalGuard=guard.canActivate.bind(guard);
+    const originalTransaction=db.transactionWithTenant.bind(db);
+    db.transactionWithTenant=async(tenantId,fn)=>{const at=performance.now();try{return await originalTransaction(tenantId,fn);}finally{tenantTransactionMs.push(performance.now()-at);}};
+    rbac.lockTenant=async(tx,tenantId)=>{const at=performance.now();try{await originalLock(tx,tenantId);}finally{lockAcquireMs.push(performance.now()-at);}};
+    rbac.currentActor=async(tx,actor)=>{const at=performance.now();try{return await originalActor(tx,actor);}finally{actorCheckMs.push(performance.now()-at);}};
+    guard.canActivate=async(context)=>{const at=performance.now();try{return await originalGuard(context);}finally{guardCheckMs.push(performance.now()-at);}};
+
+    const pgSamples:{connections:number;advisoryWaiters:number;lockWaiters:number}[]=[];let sampling=false;
+    const startPgSampler=()=>setInterval(()=>{if(sampling)return;sampling=true;void migration.$queryRaw<Array<{connections:number;advisoryWaiters:number;lockWaiters:number}>>`
+      SELECT count(*) FILTER (WHERE usename='motionexai_app')::int AS connections,
+        count(*) FILTER (WHERE usename='motionexai_app' AND wait_event_type='Lock' AND wait_event='advisory')::int AS "advisoryWaiters",
+        count(*) FILTER (WHERE usename='motionexai_app' AND wait_event_type='Lock')::int AS "lockWaiters"
+      FROM pg_stat_activity WHERE datname=current_database()`
+      .then(rows=>{if(rows[0])pgSamples.push(rows[0]);}).catch(()=>undefined).finally(()=>{sampling=false;});},20);
+    const stopPgSampler=async(timer:NodeJS.Timeout)=>{clearInterval(timer);while(sampling)await new Promise(r=>setTimeout(r,2));};
+    const summarizeQueries=()=>Object.fromEntries(queryNames.map(name=>[name,summary(queryDurations[name]??[])]));
+    const runMetered=async<T>(work:()=>Promise<T>)=>{
+      reset();pgSamples.length=0;const timer=startPgSampler();const cpu=process.cpuUsage();const rss=process.memoryUsage().rss;const at=performance.now();
+      const value=await work();const elapsed=performance.now()-at;const cpuUsed=process.cpuUsage(cpu);await stopPgSampler(timer);
+      const maxConnections=Math.max(0,...pgSamples.map(x=>x.connections)),maxAdvisory=Math.max(0,...pgSamples.map(x=>x.advisoryWaiters));
+      const waitSamples=pgSamples.reduce((sum,x)=>sum+x.advisoryWaiters,0);
+      return {value,elapsedMs:elapsed,cpuMs:(cpuUsed.user+cpuUsed.system)/1000,rssBeforeBytes:rss,rssAfterBytes:process.memoryUsage().rss,lockAcquireMs:[...lockAcquireMs],actorCheckMs:[...actorCheckMs],guardCheckMs:[...guardCheckMs],tenantTransactionMs:[...tenantTransactionMs],queries:summarizeQueries(),pg:{samples:pgSamples.length,maxAppConnections:maxConnections,maxAdvisoryWaiters:maxAdvisory,advisoryWaitSampleMs:waitSamples*20}};
+    };
+    const sendDirect=async(content:string)=>service.send(owner,directId,randomUUID(),content);
+    const sendHttp=async(content:string)=>{
+      const requestStart=performance.now();const response=await fetch(`http://127.0.0.1:${apiPort}/v1/messaging/conversations/${directId}/messages`,{method:'POST',headers:{authorization:`Bearer ${ownerToken}`,'content-type':'application/json'},body:JSON.stringify({clientMessageId:randomUUID(),content})});
+      const ackAt=performance.now();if(!response.ok)throw new Error(`Synthetic HTTP send failed with ${response.status}`);const message=await response.json() as {id:string;sequence:string;content:string};return {message,requestStart,ackAt};
+    };
+    const runLoad=async(concurrency:number,send:(content:string)=>Promise<unknown>,label:string)=>{
+      const ids:string[]=[];const metered=await runMetered(async()=>{const latencies:number[]=[];const start=performance.now();for(let base=0;base<40;base+=concurrency){const batch=Array.from({length:Math.min(concurrency,40-base)},async(_,offset)=>{const index=base+offset;const at=performance.now();const result=await send(`O13C-${label}-c${concurrency}-${index}-${randomUUID()}`);latencies.push(performance.now()-at);if(result&&typeof result==='object'&&'id'in result)ids.push(String((result as {id:string}).id));if(result&&typeof result==='object'&&'message'in result)ids.push(String((result as {message:{id:string}}).message.id));});await Promise.all(batch);}return {latencies,elapsedMs:performance.now()-start};});
+      const latencies=metered.value.latencies,elapsed=metered.value.elapsedMs;
+      console.info('[R-083 workload]',JSON.stringify({path:label,concurrency,messages:latencies.length,ack:summary(latencies),elapsedMs:Number(elapsed.toFixed(1)),throughputPerSecond:Number((40*1000/elapsed).toFixed(2)),authorization:summary(metered.actorCheckMs),advisoryLockCall:summary(metered.lockAcquireMs),tenantTransactions:summary(metered.tenantTransactionMs),guard:summary(metered.guardCheckMs),queries:metered.queries,pg:metered.pg,cpuMs:Number(metered.cpuMs.toFixed(1)),rssDeltaBytes:metered.rssAfterBytes-metered.rssBeforeBytes}));
+      expect(latencies).toHaveLength(40);return ids;
+    };
+    const drainNotifications=async(messageIds:string[])=>{
+      const pending=()=>db.transactionWithTenant(owner.tenantId,tx=>tx.notificationJob.count({where:{tenantId:owner.tenantId,messageId:{in:messageIds},state:'pending'}}));
+      const pendingBefore=await pending();
+      const metered=await runMetered(async()=>{let batches=0;let count=await pending();while(count>0&&batches<10){await notifications.processTenant(owner.tenantId);batches++;const next=await pending();if(next===count)break;count=next;}return {batches,pendingAfter:count};});
+      const ready=await db.transactionWithTenant(owner.tenantId,tx=>tx.notificationJob.count({where:{tenantId:owner.tenantId,messageId:{in:messageIds},state:'ready'}}));
+      return {pendingBefore,ready,batches:metered.value.batches,pendingAfter:metered.value.pendingAfter,elapsedMs:metered.elapsedMs,queries:metered.queries,pg:metered.pg};
+    };
+    const localNetwork={ip:'127.0.0.1',userAgent:'O13C synthetic performance probe'};
+    const noNetwork:number[]=[],withNetwork:number[]=[];
+    for(let i=0;i<20;i++){let at=performance.now();await sessions.validate(ownerToken);noNetwork.push(performance.now()-at);at=performance.now();await sessions.validate(ownerToken,localNetwork);withNetwork.push(performance.now()-at);}
+    console.info('[R-083 conditional-access overhead]',JSON.stringify({withoutNetwork:summary(noNetwork),withNetwork:summary(withNetwork),pairedP50DeltaMs:Number((summary(withNetwork).p50Ms-summary(noNetwork).p50Ms).toFixed(1))}));
+
+    const allIds:string[]=[];
+    for(const concurrency of [1,4,8])allIds.push(...await runLoad(concurrency,sendDirect,'service'));
+    const notifications=new NotificationsService(db,rbac);const directFanout=await drainNotifications(allIds);
+    console.info('[R-083 notification processing]',JSON.stringify({messages:allIds.length,...directFanout,msPerJob:Number((directFanout.elapsedMs/Math.max(1,directFanout.pendingBefore)).toFixed(1))}));
+    expect(directFanout.pendingAfter).toBe(0);expect(directFanout.ready).toBe(directFanout.pendingBefore);
+
+    const httpIds:string[]=[];
+    for(const concurrency of [1,4,8])httpIds.push(...await runLoad(concurrency,sendHttp,'http'));
+    const httpFanout=await drainNotifications(httpIds);
+    console.info('[R-083 HTTP notification processing]',JSON.stringify({messages:httpIds.length,...httpFanout,msPerJob:Number((httpFanout.elapsedMs/Math.max(1,httpFanout.pendingBefore)).toFixed(1))}));
+    expect(httpFanout.pendingAfter).toBe(0);expect(httpFanout.ready).toBe(httpFanout.pendingBefore);
+
+    http=createServer();gateway=new RealtimeGateway(http,sessions,new MembershipService(db),db,service);http.listen(0,'127.0.0.1');if(!http.listening)await new Promise<void>(resolve=>http.once('listening',resolve));port=(http.address() as {port:number}).port;
+    const ownerSocket=connect(`http://127.0.0.1:${port}`,{autoConnect:false,auth:{token:ownerToken},transports:['websocket'],reconnection:false});const receiver=connect(`http://127.0.0.1:${port}`,{autoConnect:false,auth:{token:memberToken},transports:['websocket'],reconnection:false});
+    try{
+      await Promise.all([connectSocket(ownerSocket),connectSocket(receiver)]);
+      const drainDeadline=Date.now()+20000;let pending=1;while(pending&&Date.now()<drainDeadline){pending=await db.transactionWithTenant(owner.tenantId,tx=>tx.outboxEvent.count({where:{tenantId:owner.tenantId,processedAt:null}}));if(pending)await new Promise(r=>setTimeout(r,250));}expect(pending).toBe(0);
+      expect(await ack<{ok:boolean}>(receiver,'conversation:subscribe',{conversationId:directId})).toMatchObject({ok:true});
+      const deliveries=new Map<string,number>(),expected=new Set<string>();receiver.on('message:created',(event:{message:{content:string}})=>{if(expected.has(event.message.content))deliveries.set(event.message.content,performance.now());});
+      const results=await runMetered(async()=>{const sends:{content:string;start:number;ack:number}[]=[];for(let base=0;base<40;base+=8)await Promise.all(Array.from({length:8},async(_,offset)=>{const index=base+offset,content=`O13C-delivery-${index}-${randomUUID()}`;expected.add(content);const sent=await sendHttp(content);sends.push({content,start:sent.requestStart,ack:sent.ackAt});}));const deadline=Date.now()+30000;while(deliveries.size<40&&Date.now()<deadline)await new Promise(r=>setTimeout(r,100));return sends;});
+      const latency=results.value.map(x=>deliveries.has(x.content)?deliveries.get(x.content)!-x.start:NaN).filter(Number.isFinite);const ackToDelivery=results.value.map(x=>deliveries.has(x.content)?deliveries.get(x.content)!-x.ack:NaN).filter(Number.isFinite);
+      console.info('[R-083 actual recipient delivery]',JSON.stringify({messages:results.value.length,delivered:deliveries.size,HTTPAck:summary(results.value.map(x=>x.ack-x.start)),requestToDelivery:summary(latency),ackToDelivery:summary(ackToDelivery),eventBeforeHTTPAck:ackToDelivery.filter(x=>x<0).length,queries:results.queries,pg:results.pg,cpuMs:Number(results.cpuMs.toFixed(1)),rssDeltaBytes:results.rssAfterBytes-results.rssBeforeBytes}));
+      expect(deliveries.size).toBe(40);
+      const deliveryIds=await db.transactionWithTenant(owner.tenantId,tx=>tx.message.findMany({where:{tenantId:owner.tenantId,conversationId:directId,content:{startsWith:'O13C-delivery-'}},select:{id:true}}).then(rows=>rows.map(x=>x.id)));
+      const deliveryFanout=await drainNotifications(deliveryIds);
+      console.info('[R-083 delivery notification processing]',JSON.stringify({messages:deliveryIds.length,...deliveryFanout,msPerJob:Number((deliveryFanout.elapsedMs/Math.max(1,deliveryFanout.pendingBefore)).toFixed(1))}));expect(deliveryFanout.pendingAfter).toBe(0);expect(deliveryFanout.ready).toBe(deliveryFanout.pendingBefore);
+    }finally{ownerSocket.disconnect();receiver.disconnect();}
+  },180_000);
 });

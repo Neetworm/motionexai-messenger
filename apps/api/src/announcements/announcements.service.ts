@@ -119,6 +119,11 @@ export class AnnouncementsService implements OnModuleInit,OnModuleDestroy {
    if(r.status==='published'){await tx.announcement.update({where:{id:r.id,tenantId},data:{status:'expired',version:{increment:1}}});await this.audit.record(tx,attribution,AuditAction.AnnouncementExpired,r.id,{source:'scheduler'});continue;}
    let a:CurrentActorContext|undefined;
    try{a=await this.rbac.currentActor(tx,attribution);}catch(e){if(!(e instanceof ForbiddenException))throw e;}
+   if(r.acknowledgementDueAt&&r.acknowledgementDueAt<=now){
+    await tx.announcement.update({where:{id:r.id,tenantId},data:{status:'cancelled',version:{increment:1}}});
+    await this.audit.record(tx,attribution,AuditAction.AnnouncementCancelled,r.id,{source:'scheduler',reason:'acknowledgement_deadline_elapsed'});
+    continue;
+   }
    if(!a||!canTarget(scope,a,audience(r),ids(r),priority(r))||!eligible(r,scope).length||(r.expiresAt&&r.expiresAt<=now)){
     await tx.announcement.update({where:{id:r.id,tenantId},data:{status:'cancelled',version:{increment:1}}});await this.audit.record(tx,attribution,AuditAction.AnnouncementCancelled,r.id,{source:'scheduler',reason:'publication_ineligible'});continue;
    }
