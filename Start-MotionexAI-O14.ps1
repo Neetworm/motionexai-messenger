@@ -12,6 +12,9 @@ $root = 'E:\0.Enterprise_Comunication_SaaS\motionexai-messenger'
 $runtimeDir = Join-Path $env:LOCALAPPDATA 'MotionexAI\o12-fd0ab8dd69cd43f881f2c4a99936dfe5'
 $runtimePath = Join-Path $runtimeDir 'runtime.json'
 $apiEnv = Join-Path $root 'apps\api\.env'
+$rootEnv = Join-Path $root '.env'
+$webEnv = Join-Path $root 'apps\web\.env.local'
+$webBuildId = Join-Path $root 'apps\web\.next\BUILD_ID'
 $composeFile = Join-Path $root 'infra\docker\docker-compose.yml'
 $composeEnv = Join-Path $root 'infra\docker\.env'
 $coreStartup = Join-Path $root 'Start-MotionexAI-O13A.ps1'
@@ -19,15 +22,38 @@ $readinessCheck = Join-Path $root 'scripts\check-o14-migration-readiness.cjs'
 $expectedDatabase = 'motionexai_demo_o12'
 
 if (-not $Migration14DatabasePromotionApproved) { throw 'Migration-14 startup requires Garvit approval of the specific database promotion first.' }
-foreach ($path in @($runtimePath, $apiEnv, $coreStartup, $readinessCheck)) {
+foreach ($path in @($runtimePath, $webEnv, $webBuildId, $coreStartup, $readinessCheck)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required local file is missing: $path" }
+}
+if (-not (Test-Path -LiteralPath $apiEnv -PathType Leaf) -and -not (Test-Path -LiteralPath $rootEnv -PathType Leaf)) {
+    throw 'Protected migration connection configuration is unavailable in the API or root environment file.'
 }
 
 # Read protected local config in memory only. Runtime config selects the database;
 # the migration connection is rebound to that same database for a read-only ledger check.
 $runtime = Get-Content -LiteralPath $runtimePath -Raw | ConvertFrom-Json
 try { $runtimeDatabase = [uri]$runtime.DATABASE_URL } catch { throw 'Protected runtime database configuration is invalid.' }
-$migrationLine = Get-Content -LiteralPath $apiEnv | Where-Object { $_ -match '^\s*DATABASE_MIGRATION_URL\s*=' } | Select-Object -First 1
+$webValues = @{}
+foreach ($line in Get-Content -LiteralPath $webEnv) {
+    if ($line -match '^\s*(NEXT_PUBLIC_[A-Z0-9_]+)\s*=(.*)$') { $webValues[$matches[1]] = $matches[2].Trim().Trim('"').Trim("'") }
+}
+$requiredWebVariables = @('NEXT_PUBLIC_API_BASE_URL','NEXT_PUBLIC_KEYCLOAK_ISSUER','NEXT_PUBLIC_KEYCLOAK_CLIENT_ID','NEXT_PUBLIC_APP_URL')
+$missingWebVariables = @($requiredWebVariables | Where-Object { -not $webValues.ContainsKey($_) -or [string]::IsNullOrWhiteSpace($webValues[$_]) })
+if ($missingWebVariables.Count -gt 0) { throw "Frontend configuration is incomplete: $($missingWebVariables -join ', ')." }
+if ($webValues.NEXT_PUBLIC_KEYCLOAK_ISSUER.TrimEnd('/') -ne ([string]$runtime.KEYCLOAK_ISSUER).TrimEnd('/') -or
+    $webValues.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID -ne [string]$runtime.KEYCLOAK_CLIENT_ID -or
+    $webValues.NEXT_PUBLIC_API_BASE_URL.TrimEnd('/') -ne 'http://localhost:3001' -or
+    $webValues.NEXT_PUBLIC_APP_URL.TrimEnd('/') -ne 'http://localhost:3000') {
+    throw 'Frontend OIDC/API configuration does not match the verified localhost runtime.'
+}
+if ($webValues.ContainsKey('NEXT_PUBLIC_OIDC_REDIRECT_URI') -and $webValues.NEXT_PUBLIC_OIDC_REDIRECT_URI -ne 'http://localhost:3000/auth/callback') {
+    throw 'Frontend OIDC redirect URI does not match the verified localhost callback.'
+}
+$webConfigTime = (Get-Item -LiteralPath $webEnv).LastWriteTimeUtc
+$webBuildTime = (Get-Item -LiteralPath $webBuildId).LastWriteTimeUtc
+if ($webBuildTime -lt $webConfigTime) { throw 'The Next.js production build predates the frontend environment; rebuild the web app before startup.' }
+$migrationConfig = if (Test-Path -LiteralPath $apiEnv -PathType Leaf) { $apiEnv } else { $rootEnv }
+$migrationLine = Get-Content -LiteralPath $migrationConfig | Where-Object { $_ -match '^\s*DATABASE_MIGRATION_URL\s*=' } | Select-Object -First 1
 if (-not $migrationLine) { throw 'Protected migration connection configuration is unavailable.' }
 $migrationValue = ($migrationLine -split '=', 2)[1].Trim().Trim('"').Trim("'")
 try { $migrationDatabase = [uri]$migrationValue } catch { throw 'Protected migration database configuration is invalid.' }
@@ -61,9 +87,17 @@ if ($preflightExitCode -ne 0) { throw 'Migration-14 read-only schema preflight f
 
 function Start-VerifiedO13A {
     $powershell = (Get-Command powershell.exe -ErrorAction Stop).Source
-    $child = Start-Process -FilePath $powershell -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$coreStartup) -Wait -PassThru -WindowStyle Hidden
+    $childStdout = Join-Path $runtimeDir 'o14-core-startup.stdout.log'
+    $childStderr = Join-Path $runtimeDir 'o14-core-startup.stderr.log'
+    $child = Start-Process -FilePath $powershell -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$coreStartup) -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $childStdout -RedirectStandardError $childStderr
     if ($child.ExitCode -ne 0) {
         Write-Host "O-13A startup failed with exit code $($child.ExitCode)." -ForegroundColor Red
+        foreach ($diagnostic in @($childStdout,$childStderr)) {
+            if (Test-Path -LiteralPath $diagnostic -PathType Leaf) {
+                $tail = Get-Content -LiteralPath $diagnostic -Tail 20 -ErrorAction SilentlyContinue
+                if ($tail) { Write-Host ((Split-Path -Leaf $diagnostic) + ': ' + ($tail -join ' | ')) -ForegroundColor Red }
+            }
+        }
         exit $child.ExitCode
     }
     Write-Host 'PASS: O-13A startup completed successfully.'

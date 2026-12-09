@@ -17,6 +17,29 @@ function Get-HttpStatus([string]$Url) {
     catch { if ($_.Exception.Response) { return [int]$_.Exception.Response.StatusCode }; return 0 }
 }
 
+function Invoke-NativeProcess([string]$FilePath, [string[]]$Arguments) {
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $FilePath
+    $startInfo.Arguments = (($Arguments | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join ' ')
+    $startInfo.WorkingDirectory = $root
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    [void]$process.Start()
+    $stdout = $process.StandardOutput.ReadToEnd()
+    $stderr = $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) {
+        $detail = (($stderr + [Environment]::NewLine + $stdout).Trim() -split "`r?`n" | Select-Object -Last 8) -join ' '
+        if ([string]::IsNullOrWhiteSpace($detail)) { $detail = 'no command output' }
+        throw "Native command '$([IO.Path]::GetFileName($FilePath))' failed with exit code $($process.ExitCode): $detail"
+    }
+    return [pscustomobject]@{ ExitCode = $process.ExitCode; StdOut = $stdout; StdErr = $stderr }
+}
+
 function Wait-ForStatus([string]$Url, [int]$Expected, [System.Diagnostics.Process]$Process, [string]$Name) {
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
@@ -72,8 +95,8 @@ try {
 
     $requiredServices = @('postgres','keycloak','redis','minio','clamav','mailpit')
     # Start only existing core containers; this never creates or removes volumes.
-    $composeStart = & $docker compose --env-file $composeEnv -f $composeFile start @requiredServices 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'Could not start the existing Docker infrastructure services.' }
+    $composeArguments = @('compose','--env-file',$composeEnv,'-f',$composeFile,'start') + $requiredServices
+    $composeStart = Invoke-NativeProcess $docker $composeArguments
 
     # Wait until all expected services are healthy before launching the app.
     $healthDeadline = [DateTime]::UtcNow.AddMinutes(7)
