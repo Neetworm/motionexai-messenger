@@ -72,7 +72,7 @@ At handover inspection Docker Desktop was installed but the Docker engine was un
 
 ## Git and publication
 
-The accepted pre-cleanup state is recoverable from `handover/precleanup-20261214`. Cleanup is prepared on a separate local handover branch and will be committed locally after the final report and syntax checks. No remote, visibility, permission, or publication operation was performed. Do not push until the owner explicitly authorizes the destination and publication.
+The accepted pre-cleanup state is recoverable from `handover/precleanup-20261214`. The cleanup is committed locally on `handover/final-cleanup-20261214` (`5077487`). The worktree still retains the pre-existing unstaged `docs/images/` deletions and preserved local artifacts; they were not included in the commit. No remote, visibility, permission, or publication operation was performed. Do not push until the owner explicitly authorizes the destination and publication.
 
 ## Local startup
 
