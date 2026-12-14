@@ -44,3 +44,5 @@ O13A_*.zip
 O13C_*.zip
 O14P_PROMOTION_REPORT.md
 O14_UI_SCREENSHOTS/
+Start-MotionexAI-O12.ps1
+scripts/export-sanitized-baseline.ps1
