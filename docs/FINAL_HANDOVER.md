@@ -41,11 +41,11 @@ Removed from the deliverable as obsolete progress/candidate material: `O02_REPOR
 | Frontend lint/build warning | Existing `react-hooks` plugin conflict warning; build completed successfully |
 | Migration inventory comparison | 14 present; no migration diff from accepted baseline |
 | PowerShell launchers | Parse checks recorded in this handover run |
-| Live HTTP smoke | Attempted; API and web were unavailable (HTTP 0) and no listeners were present on ports 3000/3001 |
+| Live HTTP smoke | API health HTTP 200, web HTTP 200, unauthenticated messaging HTTP 401 after approved CoreOnly startup |
 
 The full-suite skips are not a database acceptance result. The previously accepted O-14R report recorded isolated migration, PostgreSQL acceptance, authorization, realtime, and performance evidence before these documentation-only changes; no demo database operation was repeated here.
 
-At handover inspection Docker Desktop was installed but the Docker engine was unavailable. The existing Desktop process was started, but the engine did not become available during this run. The migration-aware O-14 launcher was therefore not invoked; no database or container operation was attempted. The local pilot is not running at handover time and needs Docker/PostgreSQL readiness before the documented startup command can succeed.
+Docker Desktop's first engine check was blocked by the restricted process context. With the authorized local process permissions, Docker Engine 29.3.1 was available; PostgreSQL, Keycloak, Redis, private object storage, ClamAV, and Mailpit were healthy. Existing LiveKit was stopped and remains outside the CoreOnly readiness claim. The O-14 launcher's read-only preflight verified `motionexai_demo_o12`, runtime role `motionexai_app`, migrator role `motionexai_migrator`, and 14/14 completed migrations before API/web startup. The live HTTP checks passed. No migration, fixture, database, object-storage, or volume write was performed. The application was left running.
 
 ## Exact migration inventory
 
