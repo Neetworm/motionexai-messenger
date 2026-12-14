@@ -12,6 +12,8 @@ export default defineConfig({
       'packages/*/src/__tests__/**/*.test.ts',
       'packages/*/test/**/*.test.ts',
       'apps/*/src/**/__tests__/**/*.test.ts',
+      'apps/web/lib/__tests__/**/*.test.ts',
+      'apps/web/lib/messaging/__tests__/**/*.test.ts',
       'apps/*/test/**/*.test.ts',
     ],
     coverage: {

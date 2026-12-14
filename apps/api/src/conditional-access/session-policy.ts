@@ -1,0 +1,5 @@
+/** Role rules: administrative access does not imply access to other admins' sessions. */
+export function canViewSession(actor:{userId:string;role:string},target:{userId:string;role:string}){return actor.userId===target.userId||actor.role==='owner'||(actor.role==='admin'&&['manager','member'].includes(target.role));}
+export function canRevokeSession(actor:{userId:string;role:string;sessionId:string},target:{userId:string;role:string;sessionId:string}){if(actor.sessionId===target.sessionId)return false;if(actor.userId===target.userId)return true;if(target.role==='owner')return false;return actor.role==='owner'||(actor.role==='admin'&&['manager','member'].includes(target.role));}
+export const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function parseSessionCursor(raw?:string){if(!raw)return null;const [date,id,...extra]=raw.split('|');const createdAt=new Date(date);if(extra.length||!uuid.test(id??'')||!Number.isFinite(createdAt.getTime())||createdAt.toISOString()!==date)throw Error('Invalid session cursor');return {createdAt,id};}

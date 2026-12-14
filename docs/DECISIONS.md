@@ -1,14 +1,8 @@
 # MotionexAI Messenger — Architecture Decision Records
 
-This file is the register of architectural decisions for MotionexAI Messenger.
-Approved decisions must not be silently changed. Any change to an approved decision needs a new ADR that supersedes it, and that ADR needs product owner approval.
+This file is the register of approved architectural decisions for MotionexAI Messenger. Do not silently change an approved decision; a change requires a superseding decision and product-owner approval.
 
-- **Master requirements:** Enterprise Communication & Collaboration SaaS — Master Development Scope v1.0 (4 December 2026)
-- **Governing instructions:** MotionexAI Messenger — Master Engineering Instructions
-
-## Blueprint integration
-
-The approved decisions in this file are implemented and locked in `docs/ARCHITECTURE.md` (version 1.0, 2026-12-04): application boundaries, backend module boundaries, data flows, the multi-tenancy strategy, and the extensibility requirements. `docs/REQUIREMENTS_TRACEABILITY.md` maps every requirement and acceptance test to the architecture and milestones. `docs/AI_WORK_PROTOCOL.md` governs subsequent implementation. The M0 monorepo foundation, the M2 database foundation (Prisma schema, RLS, tenant isolation), and the M3 authentication foundation (Keycloak/OIDC token validation, API session tokens, membership-based tenant guard) are implemented; later milestones are not started.
+The product is an accepted local web pilot. Its current system boundaries and enforced tenant model are summarized in [ARCHITECTURE.md](ARCHITECTURE.md); operational and security limitations are in [SECURITY.md](SECURITY.md). Historical milestone progress documents were removed from the deliverable and remain available in local Git history.
 
 ## Status legend
 

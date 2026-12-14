@@ -35,6 +35,7 @@ import { PrismaService } from '../database/prisma.service';
 import { SessionService } from './session.service';
 import { MembershipService, type VerifiedMembership } from './membership.service';
 import { InvalidSessionTokenError } from './session-token';
+import { requestNetwork } from '../conditional-access/request-network';
 
 /** The verified authentication/tenant context attached to a guarded request. */
 export interface RequestAuthContext {
@@ -93,7 +94,7 @@ export class TenantGuard implements CanActivate {
 
     let validated;
     try {
-      validated = await this.sessions.validate(token);
+      validated = await this.sessions.validate(token, requestNetwork(req));
     } catch (err) {
       // ONLY authentication failures (invalid/expired/revoked session) map to
       // 401. Unexpected database/infrastructure errors propagate untouched so

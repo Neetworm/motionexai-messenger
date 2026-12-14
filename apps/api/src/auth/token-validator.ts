@@ -22,6 +22,8 @@ export interface KeycloakClaims {
   /** Keycloak subject — the global identity key. */
   readonly sub: string;
   readonly email: string | null;
+  /** Whether the email has been verified by Keycloak (OIDC `email_verified`). */
+  readonly emailVerified: boolean;
   readonly preferredUsername: string | null;
   readonly displayName: string | null;
 }
@@ -73,14 +75,14 @@ export class KeycloakTokenValidator implements TokenValidator {
       result = await jwtVerify(token, this.jwks, {
         issuer: this.issuer,
         audience: this.audience,
+        requiredClaims: ['sub', 'exp'],
       });
-        } catch (err) {
-      console.error('[OIDC VALIDATION DEBUG]', err);
+    } catch (err) {
+      // Do not leak internal JWKS/verification details to the caller.
       throw new InvalidTokenError(
         `Token validation failed: ${(err as Error).message || 'invalid token'}`,
       );
     }
-
 
     const payload = result.payload;
     if (!payload.sub) {
@@ -90,6 +92,7 @@ export class KeycloakTokenValidator implements TokenValidator {
     return {
       sub: payload.sub,
       email: typeof payload.email === 'string' ? payload.email : null,
+      emailVerified: payload.email_verified === true,
       preferredUsername:
         typeof payload.preferred_username === 'string' ? payload.preferred_username : null,
       displayName:

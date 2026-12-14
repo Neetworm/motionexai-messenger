@@ -1,29 +1,8 @@
-import { Notification, type NotificationConstructorOptions } from 'electron';
-
-/**
- * Native notification integration.
- *
- * Shows Windows desktop notifications via Electron's Notification. Content is
- * minimized: sensitive message bodies stay in the app; notifications carry a
- * title and a short body only.
- */
-export function showNotification(title: string, body: string): void {
-  if (!Notification.isSupported()) return;
-
-  const options: NotificationConstructorOptions = {
-    title,
-    body,
-    silent: false,
-  };
-  const notification = new Notification(options);
-  notification.on('click', () => {
-    // Focus is handled by the window manager; no navigation to untrusted URLs.
-    notification.close();
-  });
-  notification.show();
+import { Notification } from 'electron';
+const active=new Set<Notification>();
+export function notificationsSupported():boolean{return Notification.isSupported();}
+export function showTestNotification(onClick:()=>void):Promise<boolean>{
+ if(!notificationsSupported())return Promise.resolve(false);
+ return new Promise(resolve=>{const n=new Notification({title:'MotionexAI Messenger',body:'Native desktop notification test',silent:false});active.add(n);const release=()=>{active.delete(n);clearTimeout(expiry);}; const expiry=setTimeout(()=>{n.close();release();resolve(false);},30000);n.once('show',()=>resolve(true));n.once('failed',()=>{release();resolve(false);});n.once('close',()=>{release();resolve(false);});n.once('click',()=>{onClick();n.close();});n.show();});
 }
-
-/** Whether the platform supports native notifications. */
-export function notificationsSupported(): boolean {
-  return Notification.isSupported();
-}
+export function closeNotifications(){for(const n of active)n.close();active.clear();}

@@ -14,6 +14,8 @@ export interface AuthenticatedIdentity {
   /** Keycloak subject (`sub`) — the global identity key. */
   readonly keycloakSub: string;
   readonly email: string | null;
+  /** Whether the email has been verified by the identity provider. */
+  readonly emailVerified?: boolean;
   readonly displayName: string;
 }
 

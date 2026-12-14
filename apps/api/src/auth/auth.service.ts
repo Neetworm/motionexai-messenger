@@ -31,12 +31,15 @@ import {
   type TokenValidator,
 } from './token-validator';
 import { InvalidSessionTokenError } from './session-token';
+import { checkAccessInTx, unknownNetwork } from '../conditional-access/access-enforcement';
+import type { ClientNetwork } from '../conditional-access/ip-policy';
 
 function toIdentity(user: User): AuthenticatedIdentity {
   return {
     userId: user.id,
     keycloakSub: user.keycloakSub,
     email: user.email,
+    emailVerified: user.emailVerified,
     displayName: user.displayName,
   };
 }
@@ -86,7 +89,7 @@ export class AuthService {
    * session to it and re-issue the session token carrying the tenant claim.
    * The tenant id is validated against the membership and the tenant's state.
    */
-  async switchTenant(sessionToken: string, tenantId: string): Promise<TenantSwitchResponse> {
+  async switchTenant(sessionToken: string, tenantId: string, network: ClientNetwork = unknownNetwork): Promise<TenantSwitchResponse> {
     let validated;
     try {
       validated = await this.sessions.validate(sessionToken);
@@ -119,7 +122,13 @@ export class AuthService {
     // Re-issue the session token bound to the verified tenant. bindTenant
     // re-validates the token internally, so a revocation between the check and
     // the bind is caught here.
-    const reissued = await this.sessions.bindTenant(sessionToken, tenantId);
+    let reissued;
+    try {
+      reissued = await this.sessions.bindTenant(sessionToken, tenantId, async (tx, session) => (await checkAccessInTx(this.prisma, tx, {userId:session.userId,tenantId,sessionId:session.id,expectedTenantId:session.currentTenantId,role:"member"}, network)).allowed);
+    } catch (err) {
+      if (err instanceof InvalidSessionTokenError) throw new UnauthorizedException("Invalid or expired session");
+      throw err;
+    }
     return {
       token: reissued.token,
       tokenType: 'Bearer',

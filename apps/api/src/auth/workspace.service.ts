@@ -149,6 +149,14 @@ export class WorkspaceService {
         },
       });
 
+      const general = await tx.channel.create({ data: {
+        tenantId: organization.id, name: 'General', description: 'Default organization-wide channel',
+        visibility: 'public', isDefault: true, createdBy: userId,
+      } });
+      // General participation is implicit for every active tenant membership.
+      await tx.auditEvent.create({ data: {
+        tenantId: organization.id, actorUserId: userId, action: 'channel.created', targetId: general.id,
+      } });
       return { organization, membership };
     });
 

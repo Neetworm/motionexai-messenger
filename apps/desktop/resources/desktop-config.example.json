@@ -1,0 +1,7 @@
+{
+  "appOrigin": "http://localhost:3000",
+  "apiOrigin": "http://localhost:3001",
+  "issuer": "http://127.0.0.1:18080/realms/master",
+  "clientId": "motionexai-web",
+  "externalUrls": []
+}

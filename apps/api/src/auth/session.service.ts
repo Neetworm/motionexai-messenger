@@ -13,9 +13,12 @@
  * immediately, independent of Keycloak token expiry (ADR-004, Flow 12).
  */
 import { Injectable } from '@nestjs/common';
-import type { Session } from '@prisma/client';
+import type { Session, Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { ConfigService } from '../config/config.service';
+import { enforceTenantAccess } from '../conditional-access/access-enforcement';
+import { AccessPolicyDeniedError } from '../conditional-access/access-error';
+import type { ClientNetwork } from '../conditional-access/ip-policy';
 import {
   InvalidSessionTokenError,
   signSessionToken,
@@ -75,7 +78,7 @@ export class SessionService {
    * Returns the verified claims and the authoritative session record (whose
    * `currentTenantId` is the tenant the guard must use, not the token claim).
    */
-  async validate(token: string): Promise<{ claims: SessionTokenClaims; session: Session }> {
+  async validate(token: string, network?: ClientNetwork): Promise<{ claims: SessionTokenClaims; session: Session }> {
     const claims = await verifySessionToken(token, this.config.session.secret);
 
     const session = await this.prisma.session.findUnique({
@@ -87,6 +90,11 @@ export class SessionService {
     if (session.userId !== claims.sub) {
       throw new InvalidSessionTokenError('Session token does not match its session record');
     }
+    // Tenant binding is mutable on the server record. Previously issued tokens
+    // must not follow that mutation into another workspace.
+    if ((claims.tid ?? null) !== (session.currentTenantId ?? null)) {
+      throw new InvalidSessionTokenError('Session token workspace binding is stale');
+    }
     if (session.revokedAt) {
       throw new InvalidSessionTokenError('Session has been revoked');
     }
@@ -94,6 +102,10 @@ export class SessionService {
       throw new InvalidSessionTokenError('Session has expired');
     }
 
+    if (network && session.currentTenantId) {
+      // Role is resolved again under the tenant lock, never taken from a token.
+      await enforceTenantAccess(this.prisma, {userId:session.userId,tenantId:session.currentTenantId,sessionId:session.id,expectedTenantId:session.currentTenantId,role:"member"}, network);
+    }
     return { claims, session };
   }
 
@@ -135,17 +147,20 @@ export class SessionService {
   async bindTenant(
     token: string,
     tenantId: string,
+    authorize?: (tx: Prisma.TransactionClient, session: Session) => Promise<boolean>,
   ): Promise<{ token: string; expiresAt: number }> {
     const { session } = await this.validate(token);
 
-    const updated = await this.prisma.session.updateMany({
-      where: {
-        id: session.id,
-        revokedAt: null,
-        expiresAt: { gt: new Date() },
-      },
-      data: { currentTenantId: tenantId },
-    });
+    const update = { where: { id: session.id, userId: session.userId, currentTenantId: session.currentTenantId, revokedAt: null, expiresAt: { gt: new Date() } }, data: { currentTenantId: tenantId } };
+    // Public tenant entry always supplies the authorization callback. The
+    // low-level no-callback path remains for internal session lifecycle tests.
+    const updated = authorize ? await this.prisma.transactionWithTenant(tenantId, async tx => {
+      if (!await authorize(tx, session)) return null; // commit denial audit
+      const result = await tx.session.updateMany(update);
+      if (!result.count) throw new InvalidSessionTokenError("Session changed during workspace entry");
+      return result;
+    }) : await this.prisma.session.updateMany(update);
+    if (updated === null) throw new AccessPolicyDeniedError();
     if (updated.count === 0) {
       // The session was revoked or expired between the validate read and this
       // write (concurrent revocation/expiry). Never rebind a dead session.

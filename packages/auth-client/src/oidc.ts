@@ -22,6 +22,8 @@ export interface OidcConfig {
 
   /** Optional scopes (space-delimited). */
   readonly scope?: string;
+  /** Optional initial-token verifier, executed before persistence (desktop OIDC nonce/JWKS). */
+  readonly validateInitialTokens?: (tokens: TokenSet) => Promise<void>;
 }
 
 export interface OidcClient {
@@ -135,6 +137,7 @@ export function createOidcClient(
         tokenType: body.token_type ?? 'Bearer',
       };
 
+      await config.validateInitialTokens?.(tokens);
       await storage.save(tokens);
 
       return tokens;

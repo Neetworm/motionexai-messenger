@@ -1,10 +1,10 @@
 /**
- * Web token storage — localStorage-backed implementation of the auth-client
+ * Web token storage — sessionStorage-backed implementation of the auth-client
  * `TokenStorage` boundary.
  *
  * Stores the OIDC TokenSet (access/refresh/id tokens) under a single namespaced
  * key. Tokens are never written to URLs, logs, or the UI. On load, a malformed
- * or expired record is treated as absent so a corrupt store never blocks login.
+ * record is treated as absent. Expiration is handled by the auth provider.
  */
 import type { TokenStorage, TokenSet } from '@motionexai/auth-client';
 
@@ -14,17 +14,16 @@ export class WebTokenStorage implements TokenStorage {
   async save(tokens: TokenSet): Promise<void> {
     if (typeof window === 'undefined') return;
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
+      window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
     } catch {
-      // Storage may be unavailable (private mode, quota). Fail soft: the
-      // in-memory fallback in the auth provider still works for the session.
+      throw new Error('Browser session storage is unavailable. Enable it and sign in again.');
     }
   }
 
   async load(): Promise<TokenSet | null> {
     if (typeof window === 'undefined') return null;
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
+      const raw = window.sessionStorage.getItem(STORAGE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<TokenSet>;
       if (
@@ -48,7 +47,7 @@ export class WebTokenStorage implements TokenStorage {
   async clear(): Promise<void> {
     if (typeof window === 'undefined') return;
     try {
-      window.localStorage.removeItem(STORAGE_KEY);
+      window.sessionStorage.removeItem(STORAGE_KEY);
     } catch {
       // ignore
     }
@@ -58,34 +57,43 @@ export class WebTokenStorage implements TokenStorage {
 /**
  * Storage for the MotionexAI API session token (issued by `/v1/auth/session`).
  * Kept separate from the OIDC token set so the two lifecycles are independent.
+ *
+ * The tenantId is stored alongside the token so a refreshed session can restore
+ * the previously selected tenant. It is NOT trusted as authorization — the
+ * backend re-verifies the membership on every tenant switch and `/v1/me` call.
  */
 const SESSION_KEY = 'motionexai.api.session';
 
 export interface StoredApiSession {
   readonly token: string;
   readonly expiresAt: number;
+  readonly tenantId: string | null;
 }
 
 export class WebSessionStorage {
   async save(session: StoredApiSession): Promise<void> {
     if (typeof window === 'undefined') return;
     try {
-      window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
     } catch {
-      // ignore
+      throw new Error('Browser session storage is unavailable. Enable it and sign in again.');
     }
   }
 
   async load(): Promise<StoredApiSession | null> {
     if (typeof window === 'undefined') return null;
     try {
-      const raw = window.localStorage.getItem(SESSION_KEY);
+      const raw = window.sessionStorage.getItem(SESSION_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<StoredApiSession>;
       if (typeof parsed.token !== 'string' || typeof parsed.expiresAt !== 'number') {
         return null;
       }
-      return { token: parsed.token, expiresAt: parsed.expiresAt };
+      return {
+        token: parsed.token,
+        expiresAt: parsed.expiresAt,
+        tenantId: typeof parsed.tenantId === 'string' ? parsed.tenantId : null,
+      };
     } catch {
       return null;
     }
@@ -94,7 +102,7 @@ export class WebSessionStorage {
   async clear(): Promise<void> {
     if (typeof window === 'undefined') return;
     try {
-      window.localStorage.removeItem(SESSION_KEY);
+      window.sessionStorage.removeItem(SESSION_KEY);
     } catch {
       // ignore
     }

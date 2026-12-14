@@ -1,0 +1,26 @@
+appId: com.motionexai.messenger
+productName: MotionexAI Messenger
+asar: true
+directories:
+  output: release
+  buildResources: resources
+files:
+  - dist/**/*
+  - '!dist/**/__tests__/**/*'
+  - resources/**/*
+  - package.json
+win:
+  icon: resources/app.ico
+  target:
+    - target: nsis
+      arch: [x64]
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+artifactName: MotionexAI-Messenger-${version}-${arch}-Setup.${ext}
+forceCodeSigning: false
+publish: null

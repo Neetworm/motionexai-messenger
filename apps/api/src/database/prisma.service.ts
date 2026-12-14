@@ -69,7 +69,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       // is the correct API. Values are parameterized, never string-concatenated.
       await tx.$queryRaw`SELECT set_config(${TENANT_CONTEXT_SETTING}, ${tenantId}, true)`;
       return fn(tx);
-    });
+    }, { maxWait: 10_000, timeout: 30_000 });
   }
 
   /**
@@ -107,6 +107,6 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       // memberships so the caller can read only their own rows.
       await tx.$queryRaw`SELECT set_config(${USER_CONTEXT_SETTING}, ${userId}, true)`;
       return fn(tx);
-    });
+    }, { maxWait: 10_000, timeout: 30_000 });
   }
 }

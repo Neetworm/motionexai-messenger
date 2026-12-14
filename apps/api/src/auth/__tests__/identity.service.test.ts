@@ -10,12 +10,13 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '@prisma/client';
+import { assertIsolatedTestDatabase, canRunDatabaseTests } from '../../database/test-database';
 import { PrismaService } from '../../database/prisma.service';
 import { IdentityService } from '../identity.service';
 import type { KeycloakClaims } from '../token-validator';
 
 const DATABASE_URL = process.env.DATABASE_URL;
-const hasDatabase = Boolean(DATABASE_URL);
+const hasDatabase = canRunDatabaseTests(true);
 
 if (!hasDatabase) {
   // eslint-disable-next-line no-console
@@ -30,11 +31,13 @@ describe.skipIf(!hasDatabase)('IdentityService (resolveOrCreate)', () => {
   beforeAll(async () => {
     prisma = new PrismaService();
     await prisma.$connect();
+    await assertIsolatedTestDatabase(prisma);
     identity = new IdentityService(prisma);
   });
 
   afterAll(async () => {
     if (!prisma) return;
+    await assertIsolatedTestDatabase(prisma);
     const warn = (msg: string) =>
       // eslint-disable-next-line no-console
       console.warn(`[identity-service] cleanup warning: ${msg}`);
@@ -42,6 +45,7 @@ describe.skipIf(!hasDatabase)('IdentityService (resolveOrCreate)', () => {
     if (cleanupUrl) {
       const admin = new PrismaClient({ datasourceUrl: cleanupUrl });
       try {
+        await assertIsolatedTestDatabase(prisma, admin);
         if (createdUserIds.length > 0) {
           await admin.user.deleteMany({ where: { id: { in: createdUserIds } } });
         }
@@ -57,7 +61,7 @@ describe.skipIf(!hasDatabase)('IdentityService (resolveOrCreate)', () => {
   });
 
   function claims(sub: string): KeycloakClaims {
-    return { sub, email: null, preferredUsername: null, displayName: null };
+    return { sub, email: null, emailVerified: false, preferredUsername: null, displayName: null };
   }
 
   it('creates the global identity on first login', async () => {
@@ -73,6 +77,17 @@ describe.skipIf(!hasDatabase)('IdentityService (resolveOrCreate)', () => {
     createdUserIds.push(first.user.id);
     const second = await identity.resolveOrCreate(claims(sub));
     expect(second.user.id).toBe(first.user.id);
+  });
+
+  it('refreshes verified email and clears stale verification on subsequent login', async () => {
+    const sub = `identity-email-${Date.now()}`;
+    const first = await identity.resolveOrCreate(claims(sub));
+    createdUserIds.push(first.user.id);
+    const verified = await identity.resolveOrCreate({ ...claims(sub), email: 'verified@example.com', emailVerified: true });
+    expect(verified.user.emailVerified).toBe(true);
+    const changed = await identity.resolveOrCreate({ ...claims(sub), email: 'changed@example.com', emailVerified: false });
+    expect(changed.user.email).toBe('changed@example.com');
+    expect(changed.user.emailVerified).toBe(false);
   });
 
   it('handles simultaneous first-time logins for the same subject without a 500', async () => {
