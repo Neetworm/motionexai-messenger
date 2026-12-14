@@ -32,13 +32,10 @@ Applications: `apps/api`, `apps/web`, `apps/desktop`, `apps/worker`. Shared pack
 
 ## Accepted implementation baseline
 
-- O-00 repository reconciliation: accepted.
-- O-01 authentication/workspace integration: accepted (auth/session exchange, workspace creation/switching, refresh persistence and silent renewal, Keycloak logout, authenticated-cache corrections, independent-user discovery, unauthorized switch returns 403).
-- O-02 RBAC/employee administration: accepted (member APIs, secure invitation lifecycle/onboarding, directory, admin restrictions, persistent invitation-created/accepted audit events).
-- O-03 departments/teams/channels: accepted (Prisma generation, seven shared package builds, eleven workspace typechecks, API compilation, isolated migration, 26 integration tests, 6 RBAC tests, 12 O-02 regressions, active migration and five live API smoke checks).
-- R-023 is resolved: `Channel.isDefault` maps to PostgreSQL `is_default` with `@map("is_default")`; preserve it.
-- All five existing migrations are applied to the active development database. Never modify their contents.
-- O-04 durable realtime messaging is next and has not started. O-05 files/search/notifications/IP security; O-06 frontend integration/settings; O-07 deployment/security/handover. Independent frontend work may precede backend work after contracts are approved.
+- The integrated local web pilot includes authentication and workspace switching, organization administration, departments/teams/channels, durable realtime messaging, files/search, meetings, notifications, conditional access, announcements, tasks, and the approved Option B Arctic Blue frontend. See `README.md` and `docs/` for current scope, operations, verification, and limitations.
+- The accepted local database is at migration 14. The 14 migration files are immutable; any future schema change must be additive and separately authorized for its target database.
+- The accepted local demonstration was manually confirmed for sign-in and existing workspace/data retention after controlled migration-14 promotion. This does not establish production readiness or resolve R-059.
+- R-023 remains resolved: `Channel.isDefault` maps to PostgreSQL `is_default` with `@map("is_default")`; preserve it.
 
 ## Mandatory security invariants
 
@@ -61,7 +58,7 @@ Applications: `apps/api`, `apps/web`, `apps/desktop`, `apps/worker`. Shared pack
 
 ## O-04 messaging constraints
 
-PostgreSQL is durable source of truth; Socket.IO is transport. Persist before acknowledging sends. Use client-generated idempotency IDs, deterministic per-conversation sequence, atomic message/outbox writes, reliable delivery and missed-message sync. Authorize every conversation access/subscription and revalidate after membership/workspace changes. Keep delivery and read states distinct. Workers establish authorized tenant context. Do not build a temporary messaging engine requiring replacement. Wait for the specific O-04 implementation assignment before creating message models or services.
+PostgreSQL is the durable source of truth; Socket.IO is transport. Persist before acknowledging sends. Use client-generated idempotency IDs, deterministic per-conversation sequence, atomic message/outbox writes, reliable delivery and missed-message sync. Authorize every conversation access/subscription and revalidate after membership/workspace changes. Keep delivery and read states distinct. Workers establish authorized tenant context. Preserve these invariants in any future maintenance.
 
 ## Development protocol
 
@@ -75,4 +72,4 @@ Inspect scripts before running commands. Verify test DB identities without displ
 
 Perform implementation/debugging yourself where possible; do not make Garvit transfer files or run routine diagnostics. Report functionality, exact changed-file inventory, actual build/test results, migration status, blockers, and decisions needing Technical Lead approval. Use a local handover report where useful. Never claim Technical Lead acceptance without confirmation.
 
-Deferred tasks: ESLint conflict, outdated OIDC test expectation, production CORS, dedicated Keycloak realm/production identity, production session/token hardening, demo-state removal, backup/monitoring/recovery, and final cross-tenant/private-channel verification. Address them when orchestrated or when genuine blockers arise.
+Deferred work includes the existing ESLint plugin conflict, production CORS and identity configuration, production session/token hardening, demo-state removal, backup/monitoring/recovery, and R-059 meeting-media token invalidation. R-086 larger-history unread aggregation remains a measured scalability consideration. Address only when specifically authorized or when a genuine release blocker requires it.

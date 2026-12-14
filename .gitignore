@@ -36,3 +36,11 @@ Thumbs.db
 
 # Local tooling
 .local/
+
+# Private recovery material and local review deliveries (never stage by default)
+.o10_recovery/
+MotionexAI_*.zip
+O13A_*.zip
+O13C_*.zip
+O14P_PROMOTION_REPORT.md
+O14_UI_SCREENSHOTS/
