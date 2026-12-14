@@ -48,4 +48,4 @@ Only for an explicitly prepared development environment, start missing services 
 | Keycloak | `http://127.0.0.1:18080` |
 | OIDC issuer | `http://127.0.0.1:18080/realms/master` |
 
-For reverse-proxy conditional access, forward only the trusted client address header configured for the application. Do not trust arbitrary client-supplied forwarding headers; see the API conditional-access configuration and its tests.
+For local browser and desktop redirect URIs, see [Local Keycloak client callbacks](LOCAL_KEYCLOAK_CLIENT_CONFIGURATION.md). For reverse-proxy conditional access, see [Trusted proxy requirements](CONDITIONAL_ACCESS_PROXY.md); forward only client addresses from explicitly trusted proxy peers.

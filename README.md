@@ -51,5 +51,9 @@ Database-backed tests must use the centralized isolated-database guard and restr
 - [Local setup and operations](docs/LOCAL_DEVELOPMENT.md)
 - [Testing](docs/TESTING.md)
 - [Final repository handover](docs/FINAL_HANDOVER.md)
+- [O-14R verification evidence](O14R_VERIFICATION_REPORT.md)
+- [Option B UI integration record](O14_UI_INTEGRATION_REPORT.md)
+- [Local Keycloak callbacks](docs/LOCAL_KEYCLOAK_CLIENT_CONFIGURATION.md)
+- [Trusted proxy configuration](docs/CONDITIONAL_ACCESS_PROXY.md)
 
-`AGENTS.md` contains repository-specific development and security invariants. Historical milestone reports were removed from the deliverable; the accepted source and their history remain in local Git history.
+`AGENTS.md` contains repository-specific development and security invariants. Older milestone progress and candidate reports were removed; the latest O-14 verification and UI integration records remain as dated evidence.
