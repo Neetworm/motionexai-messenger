@@ -53,6 +53,8 @@ All routes are under `/v1` and require the existing application session and acti
 
 Owner-only routes return `403 FORBIDDEN` to editors/viewers. A document the caller cannot read returns `404 NOT_FOUND` to avoid disclosing its existence. Input validation errors return `400 VALIDATION_ERROR`. A stale cell write returns `409 CELL_VERSION_CONFLICT` with `expectedCellVersion`, `currentCellVersion`, and document `revision` in the standard `details` array. A reused operation ID with a different payload returns `409 OPERATION_ID_REUSED`. Exact retries return the originally committed `CellEditResult`. Infrastructure failures use the standard `500 INTERNAL_ERROR` response.
 
+REST failures reject with `ApiClientError` from `@motionexai/contracts`, carrying `code: ErrorCodeValue`, `status`, `requestId`, `message`, and optional `details`. Realtime subscription denial rejects with `ApiClientError` (`NOT_FOUND`/404 for an unavailable document or `FORBIDDEN`/403 for another rejection); a missing socket acknowledgement rejects with `ApiClientError` (`INTERNAL_ERROR`, status `0`).
+
 ## Realtime events
 
 The existing authenticated Socket.IO connection accepts `spreadsheet:subscribe` with `{ spreadsheetId }` and acknowledges `{ ok: true, revision, role }`; failure responds `{ ok: false, error: 'not_found' }`. `spreadsheet:unsubscribe` accepts the same payload and acknowledges `{ ok: true }`. The server joins the room only after a successful spreadsheet authorization check, then verifies again to return the current revision. The client performs an authorized snapshot read after the acknowledgement, covering edits in the initialization window.
