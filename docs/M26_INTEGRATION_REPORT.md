@@ -10,6 +10,8 @@ Module 26 is implemented as a native feature of the existing MotionexAI applicat
 
 The reviewed spreadsheet presentation is integrated into the current authenticated workspace shell. The existing sidebar includes Spreadsheets; the library and editor render in the existing shell. Spreadsheet IDs are kept in component state, not browser history. Notification navigation uses an authorized snapshot read. The production adapter is bound to existing authentication and workspace context and disposes its realtime state when that context changes.
 
+The reviewed frontend source archive was checksum-verified (`93CD90493929353C4DD1E46DB76D562D970D7A6AC3345EA044E8AE8C26AC50EA`); its 24-entry manifest was checked and only the six reviewed presentation files were imported. No mock data or fixture was imported.
+
 Cell writes persist before acknowledgement, use operation IDs for idempotency, and reject stale cell versions. Realtime subscription performs an authorized snapshot reconciliation after initialization, reconnect, or revision gaps. Permission changes and revocations are rechecked under the tenant lock; suspended or revoked access removes active subscriptions. The web integration handles async subscription cleanup, conflict recovery, reconnect state, viewer drafts, unsaved-change navigation guards, and input limits.
 
 No dependency was added. No environment file, credential, protected database, or existing migration was changed.
@@ -26,10 +28,11 @@ No dependency was added. No environment file, credential, protected database, or
 - Fresh isolated database: all 15 migrations applied and status up to date.
 - Isolated upgrade database: migration 14 to 15 applied and status up to date.
 - No manual browser/OIDC sign-in session was run. The compiled authenticated API and realtime tests used real `SessionService` tokens against the isolated databases.
+- An earlier Nest-in-Vitest HTTP harness did not load production decorator metadata and failed in the harness. It was removed; the compiled API was then started with production bootstrap and the same isolated database, and the authenticated REST runtime smoke passed.
 
 ## Database boundary
 
-M26 migration 15 was applied only to the two disposable databases created for this verification. They are scheduled for removal after the final artifact check. The protected `.env` database was read-only during this assignment and was not migrated. Inspection found that its recorded migration level is 5 of 15, while accepted repository handover documentation says migration 14. This discrepancy is preserved for owner follow-up; no migration was applied to reconcile it.
+M26 migration 15 was applied only to the two disposable databases created for this verification; both were removed after verification. The protected `.env` database was read-only during this assignment and was not migrated. Inspection found that its recorded migration level is 5 of 15, while accepted repository handover documentation says migration 14. This discrepancy is preserved for owner follow-up; no migration was applied to reconcile it.
 
 ## Contract and integration
 
