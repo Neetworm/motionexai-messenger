@@ -1,6 +1,6 @@
 export const shellPages = [
   'home', 'directory', 'departments', 'teams', 'channels', 'invitations', 'audit', 'announcements', 'tasks',
-  'messages', 'meetings', 'notifications', 'desktop', 'settings', 'files', 'search',
+  'messages', 'meetings', 'notifications', 'desktop', 'settings', 'files', 'search', 'spreadsheets',
 ] as const;
 
 export type ShellPage = typeof shellPages[number];

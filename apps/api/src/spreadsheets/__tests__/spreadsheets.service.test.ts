@@ -23,7 +23,7 @@ function fixture(options: FixtureOptions = {}) {
   const membershipId = options.membershipId ?? ownerId;
   const row = { id: sheetId, tenantId: tenant, ownerMembershipId: options.owner ?? ownerId, title: 'Pilot sheet', revision: 0, createdAt: date, updatedAt: date };
   const cells = new Map<string, { tenantId: string; spreadsheetId: string; row: number; column: number; input: string; version: number; updatedAt: Date }>();
-  const operations = new Map<string, { spreadsheetId: string; payloadHash: string; result: unknown }>();
+  const operations = new Map<string, { spreadsheetId: string; membershipId: string; payloadHash: string; result: unknown }>();
   const collaborators = new Map<string, { membershipId: string; role: 'EDITOR' | 'VIEWER' }>();
   let transactionQueue = Promise.resolve();
   const tx = {
@@ -56,7 +56,7 @@ function fixture(options: FixtureOptions = {}) {
     },
     spreadsheetEditOperation: {
       findUnique: vi.fn(async ({ where }: any) => operations.get(where.tenantId_operationId.operationId) ?? null),
-      create: vi.fn(async ({ data }: any) => { operations.set(data.operationId, { spreadsheetId: data.spreadsheetId, payloadHash: data.payloadHash, result: data.result }); return data; }),
+      create: vi.fn(async ({ data }: any) => { operations.set(data.operationId, { spreadsheetId: data.spreadsheetId, membershipId: data.membershipId, payloadHash: data.payloadHash, result: data.result }); return data; }),
     },
     spreadsheetOutboxEvent: {
       create: vi.fn(async ({ data }: any) => data),
@@ -177,10 +177,13 @@ describe('SpreadsheetsService', () => {
     const request = operation(operationA);
     const payloadHash = createHash('sha256').update(JSON.stringify(request)).digest('hex');
     const result = { operationId: operationA, spreadsheetId: sheetId, cell: { row: 0, column: 0, input: 'hello', version: 1 }, revision: 1 };
-    f.operations.set(operationA, { spreadsheetId: sheetId, payloadHash, result });
+    f.operations.set(operationA, { spreadsheetId: sheetId, membershipId: ownerId, payloadHash, result });
     await expect(f.service.editCell(f.actor, request)).resolves.toEqual(result);
     expect(f.tx.spreadsheetCell.upsert).not.toHaveBeenCalled();
     await expect(f.service.editCell(f.actor, operation(operationA, 0, 0, 'different'))).rejects.toMatchObject({ response: expect.objectContaining({ code: 'OPERATION_ID_REUSED' }) });
+    const otherActor = fixture({ membershipId: editorId, grantRole: 'EDITOR' });
+    otherActor.operations.set(operationA, { spreadsheetId: sheetId, membershipId: ownerId, payloadHash, result });
+    await expect(otherActor.service.editCell(otherActor.actor, request)).rejects.toMatchObject({ response: expect.objectContaining({ code: 'OPERATION_ID_REUSED' }) });
   });
 
   it('does not allow owner replacement or removal through collaborator routes', async () => {

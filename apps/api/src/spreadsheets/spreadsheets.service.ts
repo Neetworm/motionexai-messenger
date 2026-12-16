@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Prisma, SpreadsheetDocument, SpreadsheetOutboxEvent } from '@prisma/client';
 import { AuditAction, type CellEditOperation, type CellEditResult, type SpreadsheetCell, type SpreadsheetCollaborator, type SpreadsheetGrantRole, type SpreadsheetMemberOption, type SpreadsheetRole, type SpreadsheetSnapshot, type SpreadsheetSummary } from '@motionexai/contracts';
@@ -138,20 +138,20 @@ export class SpreadsheetsService {
       if (ids.includes(row.ownerMembershipId)) throw new BadRequestException('The spreadsheet owner cannot be added as a collaborator');
       const members = await tx.membership.findMany({ where: { tenantId: current.tenantId, status: 'active', id: { in: ids } }, select: { id: true } });
       if (members.length !== ids.length) throw new BadRequestException('One or more selected members are unavailable');
-      const newRecipients: string[] = [];
+      const newRecipients: Array<{ membershipId: string; eventKey: string }> = [];
       for (const membershipId of ids) {
         const existing = await tx.spreadsheetCollaborator.findUnique({ where: { tenantId_spreadsheetId_membershipId: { tenantId: current.tenantId, spreadsheetId: row.id, membershipId } } });
         if (existing?.role === role) continue;
         if (existing) await tx.spreadsheetCollaborator.update({ where: { tenantId_spreadsheetId_membershipId: { tenantId: current.tenantId, spreadsheetId: row.id, membershipId } }, data: { role } });
         else {
           await tx.spreadsheetCollaborator.create({ data: { tenantId: current.tenantId, spreadsheetId: row.id, membershipId, role } });
-          newRecipients.push(membershipId);
+          newRecipients.push({ membershipId, eventKey: `spreadsheet_shared:${randomUUID().replaceAll('-', '')}` });
         }
         await this.audit.record(tx, current, existing ? AuditAction.SpreadsheetRoleChanged : AuditAction.SpreadsheetShared, row.id, { membershipId, role });
         await tx.spreadsheetOutboxEvent.create({ data: { tenantId: current.tenantId, spreadsheetId: row.id, actorMembershipId: current.membershipId, eventType: 'permission_changed', payload: { type: 'permission_changed', spreadsheetId: row.id, membershipId, role } } });
       }
       if (newRecipients.length) await tx.notificationJob.createMany({
-        data: newRecipients.map(membershipId => ({ tenantId: current.tenantId, membershipId, spreadsheetId: row.id, kind: 'spreadsheet_shared', eventKey: `spreadsheet_shared:${row.id}:${membershipId}` })),
+        data: newRecipients.map(({ membershipId, eventKey }) => ({ tenantId: current.tenantId, membershipId, spreadsheetId: row.id, kind: 'spreadsheet_shared', eventKey })),
         skipDuplicates: true,
       });
       return this.collaboratorsInTransaction(tx, current.tenantId, row.id);
@@ -198,7 +198,7 @@ export class SpreadsheetsService {
       this.requireEditor(role);
       const prior = await tx.spreadsheetEditOperation.findUnique({ where: { tenantId_operationId: { tenantId: current.tenantId, operationId: operation.operationId } } });
       if (prior) {
-        if (prior.spreadsheetId !== row.id || prior.payloadHash !== payloadHash) throw new ConflictException({ code: 'OPERATION_ID_REUSED', message: 'Operation ID was already used for a different cell edit' });
+        if (prior.membershipId !== current.membershipId || prior.spreadsheetId !== row.id || prior.payloadHash !== payloadHash) throw new ConflictException({ code: 'OPERATION_ID_REUSED', message: 'Operation ID was already used by another actor or for a different cell edit' });
         return prior.result as unknown as CellEditResult;
       }
       const cellKey = { tenantId: current.tenantId, spreadsheetId: row.id, row: operation.row, column: operation.column };
@@ -245,6 +245,34 @@ export class SpreadsheetsService {
       if (!role) return false;
       emit(role);
       return true;
+    });
+  }
+
+  /** Emit an access-loss signal while the tenant authorization lock is held. */
+  async emitAccessState(actor: ActorWithSession, rawId: unknown, emit: (role: SpreadsheetRole | null) => void): Promise<void> {
+    const id = spreadsheetId(rawId);
+    await this.db.transactionWithTenant(actor.tenantId, async tx => {
+      const current = await this.rbac.currentActor(tx, actor);
+      const session = await tx.session.findFirst({ where: { id: actor.sessionId, userId: actor.userId, currentTenantId: actor.tenantId, revokedAt: null, expiresAt: { gt: new Date() } }, select: { id: true } });
+      if (!session) throw new ForbiddenException('Active workspace session required');
+      emit(await spreadsheetRole(tx, current, id));
+    });
+  }
+
+  /** Resolve a target member's current grant under the same lock used by sharing writes. */
+  async emitPermissionState(actor: ActorWithSession, rawId: unknown, rawMembershipId: unknown, emit: (role: SpreadsheetRole | null) => void): Promise<void> {
+    const id = spreadsheetId(rawId);
+    const membershipId = spreadsheetId(rawMembershipId);
+    await this.db.transactionWithTenant(actor.tenantId, async tx => {
+      const current = await this.rbac.currentActor(tx, actor);
+      const session = await tx.session.findFirst({ where: { id: actor.sessionId, userId: actor.userId, currentTenantId: actor.tenantId, revokedAt: null, expiresAt: { gt: new Date() } }, select: { id: true } });
+      if (!session) throw new ForbiddenException('Active workspace session required');
+      const document = await tx.spreadsheetDocument.findFirst({
+        where: { tenantId: current.tenantId, id },
+        select: { ownerMembershipId: true, collaborators: { where: { tenantId: current.tenantId, membershipId, membership: { is: { status: 'active' } } }, select: { role: true } } },
+      });
+      const role = !document ? null : document.ownerMembershipId === membershipId ? 'OWNER' : document.collaborators[0]?.role as SpreadsheetGrantRole | undefined ?? null;
+      emit(role);
     });
   }
 

@@ -54,6 +54,9 @@ export interface CellEditResult {
   revision: number;
 }
 
+/** Additional authoritative data attached by the production web adapter to a cell conflict. */
+export interface SpreadsheetCellConflictDetails { cell: SpreadsheetCell }
+
 export interface SpreadsheetCellUpdatedEvent {
   type: 'cell_updated';
   spreadsheetId: string;

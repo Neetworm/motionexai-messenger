@@ -5,7 +5,7 @@ import { ApiClient } from '@motionexai/api-client';
 import { createRealtimeClient } from '@motionexai/realtime-client';
 import type { RealtimeClient } from '@motionexai/realtime-client';
 import { ApiClientError } from '@motionexai/contracts';
-import type { CellEditOperation, CellEditResult, SpreadsheetCellUpdatedEvent, SpreadsheetClient as SpreadsheetClientContract, SpreadsheetCollaborator, SpreadsheetEventHandler, SpreadsheetGrantRole, SpreadsheetMemberOption, SpreadsheetRealtimeEvent, SpreadsheetRole, SpreadsheetSnapshot, SpreadsheetSubscription, SpreadsheetSubscriptionState, SpreadsheetSummary } from '@motionexai/contracts';
+import type { CellEditOperation, CellEditResult, SpreadsheetCell, SpreadsheetCellUpdatedEvent, SpreadsheetClient as SpreadsheetClientContract, SpreadsheetCollaborator, SpreadsheetEventHandler, SpreadsheetGrantRole, SpreadsheetMemberOption, SpreadsheetRealtimeEvent, SpreadsheetRole, SpreadsheetSnapshot, SpreadsheetSubscription, SpreadsheetSubscriptionState, SpreadsheetSummary } from '@motionexai/contracts';
 import { SPREADSHEET_PATHS } from '@motionexai/contracts';
 import type { SessionRequestRunner } from './workspace-api';
 import { useAuth } from './auth-provider';
@@ -25,10 +25,21 @@ interface SubscriptionEntry {
   readonly buffered: SpreadsheetCellUpdatedEvent[];
   active: boolean;
   initializeTask: Promise<void> | null;
+  resyncTask: Promise<void> | null;
 }
 
 interface Ack { ok?: boolean; error?: string; revision?: number; role?: SpreadsheetRole }
 type Socket = Awaited<ReturnType<RealtimeClient['connect']>>;
+
+/** Conflict enriched with the authorized current cell, including versioned clears. */
+export class SpreadsheetCellConflictError extends ApiClientError {
+  readonly cell: SpreadsheetCell;
+  constructor(cell: SpreadsheetCell, requestId = 'unknown') {
+    super({ code: 'CELL_VERSION_CONFLICT', status: 409, requestId, message: 'This cell changed while you were editing it.' });
+    this.name = 'SpreadsheetCellConflictError';
+    this.cell = cell;
+  }
+}
 
 /** Production adapter bound to a single verified application user and workspace. */
 export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
@@ -59,12 +70,7 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
 
   async getSnapshot(spreadsheetId: string): Promise<SpreadsheetSnapshot> {
     const snapshot = await this.request<SpreadsheetSnapshot>(SPREADSHEET_PATHS.snapshot(spreadsheetId));
-    this.knownRevisions.set(spreadsheetId, snapshot.document.revision);
-    for (const entry of this.entries.get(spreadsheetId) ?? []) {
-      entry.state.revision = snapshot.document.revision;
-      const keepFrom = entry.buffered.findIndex(cell => cell.revision > snapshot.document.revision);
-      entry.buffered.splice(0, keepFrom < 0 ? entry.buffered.length : keepFrom);
-    }
+    this.knownRevisions.set(spreadsheetId, Math.max(this.knownRevisions.get(spreadsheetId) ?? 0, snapshot.document.revision));
     return snapshot;
   }
 
@@ -88,27 +94,38 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
     await this.request<void>(SPREADSHEET_PATHS.collaborator(spreadsheetId, membershipId), 'DELETE');
   }
 
-  editCell(operation: CellEditOperation): Promise<CellEditResult> {
-    return this.request(SPREADSHEET_PATHS.cell(operation.spreadsheetId), 'POST', operation);
+  async editCell(operation: CellEditOperation): Promise<CellEditResult> {
+    try {
+      return await this.request(SPREADSHEET_PATHS.cell(operation.spreadsheetId), 'POST', operation);
+    } catch (error) {
+      if (!(error instanceof ApiClientError) || error.code !== 'CELL_VERSION_CONFLICT') throw error;
+      const snapshot = await this.getSnapshot(operation.spreadsheetId);
+      const cell = snapshot.cells.find(value => value.row === operation.row && value.column === operation.column)
+        ?? { row: operation.row, column: operation.column, input: '', version: 0 };
+      throw new SpreadsheetCellConflictError(cell, error.requestId);
+    }
   }
 
   async subscribe(spreadsheetId: string, eventHandler: SpreadsheetEventHandler): Promise<SpreadsheetSubscription> {
     if (this.disposed) throw new Error('Spreadsheet client is closed. Reopen the workspace view.');
-    const entry: SubscriptionEntry = { spreadsheetId, handler: eventHandler, state: { connected: false, resynchronizing: false, revision: this.knownRevisions.get(spreadsheetId) ?? null }, buffered: [], active: true, initializeTask: null };
+    const entry: SubscriptionEntry = { spreadsheetId, handler: eventHandler, state: { connected: false, resynchronizing: false, revision: this.knownRevisions.get(spreadsheetId) ?? null }, buffered: [], active: true, initializeTask: null, resyncTask: null };
     let group = this.entries.get(spreadsheetId);
     if (!group) { group = new Set(); this.entries.set(spreadsheetId, group); }
     group.add(entry);
-    const socket = await this.ensureSocket();
-    if (socket.connected) {
-      try { await this.initialize(entry, 'initial_subscription'); }
-      catch (error) { this.removeEntry(entry); throw error; }
+    try {
+      const socket = await this.ensureSocket();
+      if (entry.active && socket.connected) await this.initialize(entry, 'initial_subscription');
+    } catch (error) {
+      this.removeEntry(entry);
+      throw error;
     }
     return {
       getState: () => ({ ...entry.state, connected: entry.state.connected && !!this.socket?.connected }),
       reconnect: () => { if (this.socket && !this.socket.connected && !this.socket.active) this.socket.connect(); },
       unsubscribe: async () => {
         if (!entry.active) return;
-        if (this.socket?.connected) {
+        const group = this.entries.get(spreadsheetId);
+        if (group?.size === 1 && this.socket?.connected) {
           try { await this.emitAck(this.socket, 'spreadsheet:unsubscribe', { spreadsheetId }); } catch { /* session expiry also clears server rooms */ }
         }
         this.removeEntry(entry);
@@ -130,7 +147,11 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
       this.socket = socket;
       const connect = () => { if (generation === this.generation) void this.onConnect(); };
       const disconnect = (reason: string) => { if (generation === this.generation) this.onDisconnect(reason); };
-      const error = () => { if (generation === this.generation) this.onDisconnect('Realtime connection unavailable.'); };
+      const error = (cause?: Error) => {
+        if (generation !== this.generation) return;
+        if (cause?.message === 'unauthorized') this.revokeAll();
+        else this.onDisconnect('Realtime connection unavailable.');
+      };
       const incoming = (event: SpreadsheetRealtimeEvent) => { if (generation === this.generation) this.onEvent(event); };
       const revoked = (event: { spreadsheetId?: string }) => {
         if (generation !== this.generation || typeof event?.spreadsheetId !== 'string') return;
@@ -151,10 +172,16 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
   }
 
   private async onConnect(): Promise<void> {
-    for (const entries of this.entries.values()) for (const entry of entries) {
+    for (const entries of [...this.entries.values()]) for (const entry of [...entries]) {
       entry.state.connected = true;
       entry.handler({ type: 'connection_state', spreadsheetId: entry.spreadsheetId, connected: true });
-      void this.initialize(entry, 'reconnected').catch(() => undefined);
+      void this.initialize(entry, 'reconnected').catch(error => {
+        if (this.isAccessDenied(error)) this.revokeEntry(entry);
+        else if (entry.active) {
+          entry.state.resynchronizing = true;
+          entry.handler({ type: 'connection_state', spreadsheetId: entry.spreadsheetId, connected: !!this.socket?.connected, reason: 'Spreadsheet synchronization failed.' });
+        }
+      });
     }
   }
 
@@ -186,21 +213,42 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
 
   private async resynchronize(entry: SubscriptionEntry, reason: 'initial_subscription' | 'reconnected' | 'revision_gap', expectedRevision: number | null, receivedRevision?: number): Promise<void> {
     if (!entry.active) return;
+    if (entry.resyncTask) return entry.resyncTask;
+    entry.resyncTask = this.resynchronizeNow(entry, reason, expectedRevision, receivedRevision).finally(() => { entry.resyncTask = null; });
+    return entry.resyncTask;
+  }
+
+  private async resynchronizeNow(entry: SubscriptionEntry, reason: 'initial_subscription' | 'reconnected' | 'revision_gap', expectedRevision: number | null, receivedRevision?: number): Promise<void> {
     entry.state.resynchronizing = true;
     entry.handler({ type: 'resynchronization_required', spreadsheetId: entry.spreadsheetId, reason, expectedRevision, ...(receivedRevision === undefined ? {} : { receivedRevision }) });
     try {
-      const snapshot = await this.getSnapshot(entry.spreadsheetId);
-      if (!entry.active) return;
-      entry.state.revision = snapshot.document.revision;
-      entry.handler({ type: 'resynchronized', spreadsheetId: entry.spreadsheetId, snapshot });
-      entry.state.resynchronizing = false;
-      const buffered = entry.buffered.splice(0).sort((a, b) => a.revision - b.revision);
-      for (const event of buffered) this.applyCellEvent(entry, event);
-    } catch (error) {
-      if (entry.active) {
-        entry.state.resynchronizing = true;
-        entry.handler({ type: 'connection_state', spreadsheetId: entry.spreadsheetId, connected: !!this.socket?.connected, reason: error instanceof Error ? `Snapshot resynchronization failed: ${error.message}` : 'Snapshot resynchronization failed.' });
+      for (let attempt = 0; attempt < 4 && entry.active; attempt++) {
+        const snapshot = await this.getSnapshot(entry.spreadsheetId);
+        if (!entry.active) return;
+        const required = Math.max(entry.state.revision ?? 0, receivedRevision ?? 0, ...entry.buffered.map(event => event.revision));
+        if (snapshot.document.revision < required) continue;
+        this.knownRevisions.set(entry.spreadsheetId, Math.max(this.knownRevisions.get(entry.spreadsheetId) ?? 0, snapshot.document.revision));
+        entry.state.revision = Math.max(entry.state.revision ?? 0, snapshot.document.revision);
+        entry.handler({ type: 'resynchronized', spreadsheetId: entry.spreadsheetId, snapshot });
+        const buffered = entry.buffered.splice(0).sort((a, b) => a.revision - b.revision);
+        let gap = false;
+        for (const event of buffered) {
+          if (event.revision <= entry.state.revision!) continue;
+          if (event.revision !== entry.state.revision! + 1) { entry.buffered.push(event); gap = true; continue; }
+          this.applyCellEvent(entry, event);
+        }
+        if (gap) continue;
+        entry.state.resynchronizing = false;
+        return;
       }
+      throw new Error('The spreadsheet kept changing during synchronization.');
+    } catch (error) {
+      if (entry.active && this.isAccessDenied(error)) this.revokeEntry(entry);
+      else if (entry.active) {
+        entry.state.resynchronizing = true;
+        entry.handler({ type: 'connection_state', spreadsheetId: entry.spreadsheetId, connected: !!this.socket?.connected, reason: 'Snapshot resynchronization failed. Reconnect or retry.' });
+      }
+      if (reason === 'initial_subscription' && entry.active) throw error;
     }
   }
 
@@ -209,7 +257,7 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
     const entries = this.entries.get(event.spreadsheetId);
     if (!entries?.size) return;
     if (event.type === 'access_revoked') {
-      for (const entry of [...entries]) { entry.handler(event); this.removeEntry(entry); }
+      for (const entry of [...entries]) { entry.handler(event); this.removeEntry(entry, true); }
       return;
     }
     if (event.type === 'cell_updated') {
@@ -223,6 +271,10 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
   }
 
   private applyCellEvent(entry: SubscriptionEntry, event: SpreadsheetCellUpdatedEvent): void {
+    if (entry.state.resynchronizing) {
+      entry.buffered.push(event);
+      return;
+    }
     if (entry.state.revision === null) {
       entry.buffered.push(event);
       void this.resynchronize(entry, 'revision_gap', null, event.revision);
@@ -235,6 +287,7 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
       return;
     }
     entry.state.revision = event.revision;
+    this.knownRevisions.set(entry.spreadsheetId, Math.max(this.knownRevisions.get(entry.spreadsheetId) ?? 0, event.revision));
     entry.handler(event);
   }
 
@@ -247,11 +300,26 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
     });
   }
 
-  private removeEntry(entry: SubscriptionEntry): void {
+  private isAccessDenied(error: unknown): boolean {
+    return error instanceof ApiClientError && [401, 403, 404].includes(error.status);
+  }
+
+  private revokeEntry(entry: SubscriptionEntry): void {
+    if (!entry.active) return;
+    entry.handler({ type: 'access_revoked', spreadsheetId: entry.spreadsheetId });
+    this.removeEntry(entry, true);
+  }
+
+  private revokeAll(): void {
+    for (const group of [...this.entries.values()]) for (const entry of [...group]) this.revokeEntry(entry);
+  }
+
+  private removeEntry(entry: SubscriptionEntry, forgetRevision = false): void {
     entry.active = false;
     const group = this.entries.get(entry.spreadsheetId);
     group?.delete(entry);
     if (!group?.size) this.entries.delete(entry.spreadsheetId);
+    if (forgetRevision && !this.entries.has(entry.spreadsheetId)) this.knownRevisions.delete(entry.spreadsheetId);
   }
 
   dispose(): void {

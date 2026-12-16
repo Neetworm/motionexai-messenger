@@ -31,6 +31,9 @@ describe('workspace shell navigation', () => {
     expect(restoreShellNavigation({ motionexShell: true, tenantId: 'tenant-a', page: 'private-conversation-id', backStack: ['home', 'bad'] }, null, 'tenant-a'))
       .toEqual({ page: 'home', backStack: ['home'], selectedResource: null });
     expect(isShellPage('meetings')).toBe(true);
+    expect(isShellPage('spreadsheets')).toBe(true);
+    expect(restoreShellNavigation(null, 'spreadsheets', 'tenant-a')).toEqual({ page: 'spreadsheets', backStack: [], selectedResource: null });
+    expect(restoreShellNavigation({ motionexShell: true, tenantId: 'tenant-a', page: 'spreadsheets', backStack: [], selectedResource: { type: 'spreadsheet', id: conversationId } }, null, 'tenant-a').selectedResource).toBeNull();
     expect(isShellPage('unknown')).toBe(false);
   });
 });

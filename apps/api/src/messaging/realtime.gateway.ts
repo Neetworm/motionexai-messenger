@@ -87,6 +87,7 @@ export class RealtimeGateway {
     socket.on('unread:get',async(_input:unknown,ack?:(v:unknown)=>void)=>{try{const actor=await this.revalidate(socket);ack?.({ok:true,counts:await this.messaging.unread(actor)});}catch{ack?.({ok:false,error:'unauthorized'});}});
     if (this.spreadsheets) {
       socket.on('spreadsheet:subscribe', async (input: { spreadsheetId?: string }, ack?: (v: unknown) => void) => {
+        const requestedId = typeof input?.spreadsheetId === 'string' ? input.spreadsheetId : null;
         try {
           const actor = await this.revalidate(socket);
           if (!input?.spreadsheetId) throw new NotFoundException('Spreadsheet not found');
@@ -95,7 +96,11 @@ export class RealtimeGateway {
           await socket.join(this.spreadsheetRoom(actor.tenantId, id));
           const snapshot = await this.spreadsheets!.getSnapshot(actor, id);
           ack?.({ ok: true, revision: snapshot.document.revision, role: snapshot.document.role });
-        } catch { ack?.({ ok: false, error: 'not_found' }); }
+        } catch {
+          const actor = socket.data.actor;
+          if (requestedId && actor) await socket.leave(this.spreadsheetRoom(actor.tenantId, requestedId));
+          ack?.({ ok: false, error: 'not_found' });
+        }
       });
       socket.on('spreadsheet:unsubscribe', async (input: { spreadsheetId?: string }, ack?: (v: unknown) => void) => {
         try {
@@ -113,19 +118,31 @@ export class RealtimeGateway {
     const a=socket.data.actor; if(!a) throw new Error('unauthorized');
     let session;
     try { ({session}=await this.sessions.validate(a.token, requestNetwork(socket.request))); }
-    catch(error) { if(error instanceof InvalidSessionTokenError || error instanceof ForbiddenException || error instanceof UnauthorizedException) socket.disconnect(true); throw error; }
-    if(session.id!==a.sessionId||session.userId!==a.userId||session.currentTenantId!==a.tenantId) { socket.disconnect(true); throw new StaleSocketAuthorizationError('session changed'); }
+    catch(error) { if(error instanceof InvalidSessionTokenError || error instanceof ForbiddenException || error instanceof UnauthorizedException) { await this.clearSpreadsheetRooms(socket); socket.disconnect(true); } throw error; }
+    if(session.id!==a.sessionId||session.userId!==a.userId||session.currentTenantId!==a.tenantId) { await this.clearSpreadsheetRooms(socket); socket.disconnect(true); throw new StaleSocketAuthorizationError('session changed'); }
     const m=await this.memberships.verifyActiveMembership(a.userId,a.tenantId);
-    if(!m) { socket.disconnect(true); throw new StaleSocketAuthorizationError('membership revoked'); }
+    if(!m) { await this.clearSpreadsheetRooms(socket); socket.disconnect(true); throw new StaleSocketAuthorizationError('membership revoked'); }
     socket.data.actor = { ...a, membershipId: m.id, role: m.role as ActorContext['role'] };
     return {userId:a.userId,tenantId:a.tenantId,role:m.role as typeof Roles[keyof typeof Roles]};
+  }
+
+  /** Clear spreadsheet UI state before a stale or suspended socket is closed. */
+  private async clearSpreadsheetRooms(socket: ClientSocket): Promise<void> {
+    const actor = socket.data.actor;
+    if (!actor) return;
+    const prefix = `tenant:${actor.tenantId}:spreadsheet:`;
+    for (const name of [...socket.rooms]) {
+      if (!name.startsWith(prefix)) continue;
+      socket.emit('spreadsheet:access_revoked', { spreadsheetId: name.slice(prefix.length) });
+      await socket.leave(name);
+    }
   }
 
   /** Idle sockets also lose access after policy changes, without waiting for a send. */
   private async recheckConnections(): Promise<void> {
     if (this.checkingAccess) return;
     this.checkingAccess=true;
-    try { await mapInBatches([...this.io.sockets.sockets.values()],4,async s=>{const client=s as ClientSocket;try{const actor=await this.revalidate(client);if(this.spreadsheets){for(const name of [...client.rooms]){const prefix=`tenant:${actor.tenantId}:spreadsheet:`;if(!name.startsWith(prefix))continue;const id=name.slice(prefix.length);const allowed=await this.spreadsheets.emitIfAuthorized({...actor,sessionId:client.data.actor!.sessionId},id,()=>undefined);if(!allowed){client.emit('spreadsheet:access_revoked',{spreadsheetId:id});await client.leave(name);}}}}catch{/* no delivery on failed checks; expected denials disconnect */}}); }
+    try { await mapInBatches([...this.io.sockets.sockets.values()],4,async s=>{const client=s as ClientSocket;try{const actor=await this.revalidate(client);if(this.spreadsheets){for(const name of [...client.rooms]){const prefix=`tenant:${actor.tenantId}:spreadsheet:`;if(!name.startsWith(prefix))continue;const id=name.slice(prefix.length);let allowed=true;await this.spreadsheets.emitAccessState({...actor,sessionId:client.data.actor!.sessionId},id,role=>{allowed=role!==null;if(!allowed)client.emit('spreadsheet:access_revoked',{spreadsheetId:id});});if(!allowed)await client.leave(name);}}}catch{/* no delivery on failed checks; expected denials disconnect */}}); }
     finally { this.checkingAccess=false; }
   }
 
@@ -209,20 +226,26 @@ export class RealtimeGateway {
           const client = recipient as ClientSocket;
           try {
             const actor = await this.revalidate(client);
-            const restored = await this.spreadsheets!.emitIfAuthorized({ ...actor, sessionId: client.data.actor!.sessionId }, spreadsheetId, () => undefined);
-            if (restored) return; // A later grant superseded this queued revoke notice.
-            recipient.emit('spreadsheet:access_revoked', { spreadsheetId });
-            await client.leave(room);
+            let restored = false;
+            await this.spreadsheets!.emitAccessState({ ...actor, sessionId: client.data.actor!.sessionId }, spreadsheetId, role => {
+              restored = role !== null;
+              if (!restored) recipient.emit('spreadsheet:access_revoked', { spreadsheetId });
+            });
+            if (!restored) await client.leave(room);
           }
           catch (error) { if (!isExpectedRecipientDenial(error)) failed = true; }
         });
         const remaining = [...this.io.sockets.sockets.values()].filter(s => s.rooms.has(room) && (s as ClientSocket).data.actor?.membershipId !== membershipId);
-        const notice: SpreadsheetRealtimeEvent = { type: 'permission_changed', spreadsheetId, membershipId, role: null };
         await mapInBatches(remaining, 4, async recipient => {
           const client = recipient as ClientSocket;
           try {
             const actor = await this.revalidate(client);
-            await this.spreadsheets!.emitIfAuthorized({ ...actor, sessionId: client.data.actor!.sessionId }, spreadsheetId, () => recipient.emit('spreadsheet:event', notice));
+            await this.spreadsheets!.emitPermissionState({ ...actor, sessionId: client.data.actor!.sessionId }, spreadsheetId, membershipId, role => {
+              if (role === 'EDITOR' || role === 'VIEWER') {
+                const notice: SpreadsheetRealtimeEvent = { type: 'permission_changed', spreadsheetId, membershipId, role };
+                recipient.emit('spreadsheet:event', notice);
+              }
+            });
           } catch (error) { if (!isExpectedRecipientDenial(error)) failed = true; }
         });
         if (failed) continue;
@@ -233,6 +256,22 @@ export class RealtimeGateway {
       const room = this.spreadsheetRoom(tenantId, spreadsheetId);
       const recipients = [...this.io.sockets.sockets.values()].filter(s => s.rooms.has(room));
       const realtime = payload as unknown as SpreadsheetRealtimeEvent;
+      if (realtime.type === 'permission_changed' && typeof realtime.membershipId === 'string') {
+        let failed = false;
+        await mapInBatches(recipients, 4, async recipient => {
+          const client = recipient as ClientSocket;
+          try {
+            const actor = await this.revalidate(client);
+            await this.spreadsheets!.emitPermissionState({ ...actor, sessionId: client.data.actor!.sessionId }, spreadsheetId, realtime.membershipId, role => {
+              const current: SpreadsheetRealtimeEvent = { type: 'permission_changed', spreadsheetId, membershipId: realtime.membershipId, role: role === 'EDITOR' || role === 'VIEWER' ? role : null };
+              recipient.emit('spreadsheet:event', current);
+            });
+          } catch (error) { if (!isExpectedRecipientDenial(error)) failed = true; }
+        });
+        if (failed) continue;
+        await this.spreadsheets.markEventProcessed(tenantId, event.id);
+        continue;
+      }
       let failed = false;
       await mapInBatches(recipients, 4, async recipient => {
         const client = recipient as ClientSocket;

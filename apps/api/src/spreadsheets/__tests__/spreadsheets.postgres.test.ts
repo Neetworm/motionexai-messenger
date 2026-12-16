@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { io as createSocket, type Socket } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
-import type { Role } from '@motionexai/contracts';
+import { DEFAULT_NOTIFICATION_PREFERENCES, type Role } from '@motionexai/contracts';
 import { PrismaService } from '../../database/prisma.service';
 import { assertIsolatedTestDatabase, canRunDatabaseTests } from '../../database/test-database';
 import { RbacService, type ActorContext } from '../../auth/rbac.service';
 import { AuditService } from '../../auth/audit.service';
 import { MembershipService } from '../../auth/membership.service';
+import { SessionService } from '../../auth/session.service';
 import { MessagingService } from '../../messaging/messaging.service';
 import { RealtimeGateway } from '../../messaging/realtime.gateway';
 import { NotificationsService } from '../../notifications/notifications.service';
@@ -19,6 +20,7 @@ const database = new PrismaService();
 const rbac = new RbacService();
 const service = new SpreadsheetsService(database, rbac, new AuditService(database));
 const notifications = new NotificationsService(database, rbac);
+let sessions: SessionService;
 const suffix = randomUUID().replaceAll('-', '');
 let tenantA = '';
 let tenantB = '';
@@ -34,7 +36,10 @@ let ownerSession = '';
 let editorSession = '';
 let viewerSession = '';
 let otherSession = '';
-const sessionTokens = new Map<string, { id: string; userId: string; currentTenantId: string | null; revokedAt: Date | null; expiresAt: Date }>();
+let ownerTokenValue = '';
+let editorTokenValue = '';
+let viewerTokenValue = '';
+let otherTokenValue = '';
 
 const actor = (userId: string, tenantId: string, membershipRole: Role): ActorContext => ({ userId, tenantId, role: membershipRole });
 const ownerActor = () => actor(ownerUser, tenantA, 'owner' as Role);
@@ -45,12 +50,8 @@ const otherActor = () => actor(otherUser, tenantB, 'owner' as Role);
 async function createIdentity(name: string, role: string, tenantId: string) {
   const user = await database.user.create({ data: { keycloakSub: `m26-${name}-${suffix}`, displayName: `M26 ${name}` } });
   const membership = await database.transactionWithTenant(tenantId, tx => tx.membership.create({ data: { tenantId, userId: user.id, role } }));
-  const id = randomUUID();
-  const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
-  await database.session.create({ data: { id, userId: user.id, keycloakSub: user.keycloakSub, currentTenantId: tenantId, expiresAt } });
-  const token = `m26-session-${name}-${suffix}`;
-  sessionTokens.set(token, { id, userId: user.id, currentTenantId: tenantId, revokedAt: null, expiresAt });
-  return { userId: user.id, membershipId: membership.id, sessionId: id, token };
+  const issued = await sessions.issueSession({ userId: user.id, keycloakSub: user.keycloakSub, tenantId });
+  return { userId: user.id, membershipId: membership.id, sessionId: issued.session.id, token: issued.token };
 }
 
 async function waitForSocketEvent<T>(socket: Socket, name: string, timeoutMs = 5_000): Promise<T> {
@@ -66,6 +67,17 @@ async function waitForCellEvent(socket: Socket, operationId: string, timeoutMs =
     const timer = setTimeout(() => { socket.off('spreadsheet:event', handler); reject(new Error('Timed out waiting for cell update')); }, timeoutMs);
     const handler = (event: { type?: string; operationId?: string }) => {
       if (event?.type !== 'cell_updated' || event.operationId !== operationId) return;
+      clearTimeout(timer); socket.off('spreadsheet:event', handler); resolve(event);
+    };
+    socket.on('spreadsheet:event', handler);
+  });
+}
+
+async function waitForPermissionEvent(socket: Socket, membershipId: string, role: 'EDITOR' | 'VIEWER', timeoutMs = 5_000): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { socket.off('spreadsheet:event', handler); reject(new Error('Timed out waiting for permission update')); }, timeoutMs);
+    const handler = (event: { type?: string; membershipId?: string; role?: string }) => {
+      if (event?.type !== 'permission_changed' || event.membershipId !== membershipId || event.role !== role) return;
       clearTimeout(timer); socket.off('spreadsheet:event', handler); resolve(event);
     };
     socket.on('spreadsheet:event', handler);
@@ -90,6 +102,7 @@ describe.skipIf(!databaseReady)('collaborative spreadsheets (isolated PostgreSQL
   beforeAll(async () => {
     await database.$connect();
     await assertIsolatedTestDatabase(database);
+    sessions = new SessionService(database, { session: { secret: 'm26-isolated-session-signing-key-2026', ttlSeconds: 3600 } } as never);
     const organizationA = await database.organization.create({ data: { name: `M26 workspace A ${suffix}`, slug: `m26-a-${suffix}` } });
     const organizationB = await database.organization.create({ data: { name: `M26 workspace B ${suffix}`, slug: `m26-b-${suffix}` } });
     tenantA = organizationA.id; tenantB = organizationB.id;
@@ -101,6 +114,8 @@ describe.skipIf(!databaseReady)('collaborative spreadsheets (isolated PostgreSQL
     editorUser = editor.userId; editorMembership = editor.membershipId; editorSession = editor.sessionId;
     viewerUser = viewer.userId; viewerMembership = viewer.membershipId; viewerSession = viewer.sessionId;
     otherUser = other.userId; otherMembership = other.membershipId; otherSession = other.sessionId;
+    ownerTokenValue = owner.token; editorTokenValue = editor.token; viewerTokenValue = viewer.token;
+    otherTokenValue = other.token;
   });
 
   afterAll(async () => {
@@ -149,7 +164,16 @@ describe.skipIf(!databaseReady)('collaborative spreadsheets (isolated PostgreSQL
 
     await notifications.processTenant(tenantA);
     const page = await notifications.list({ ...editorActor(), sessionId: editorSession });
-    expect(page.items.some(item => item.kind === 'spreadsheet_shared' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === sheet.id)).toBe(true);
+    const firstShare = page.items.find(item => item.kind === 'spreadsheet_shared' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === sheet.id);
+    expect(firstShare).toBeDefined();
+    await service.revoke(ownerActor(), sheet.id, editorMembership);
+    await expect(notifications.read({ ...editorActor(), sessionId: editorSession }, firstShare!.id)).rejects.toBeInstanceOf(NotFoundException);
+    expect((await notifications.list({ ...editorActor(), sessionId: editorSession })).items.some(item => item.kind === 'spreadsheet_shared' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === sheet.id)).toBe(false);
+    await service.share(ownerActor(), sheet.id, [editorMembership], 'EDITOR');
+    await notifications.processTenant(tenantA);
+    const reissued = (await notifications.list({ ...editorActor(), sessionId: editorSession })).items.find(item => item.kind === 'spreadsheet_shared' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === sheet.id);
+    expect(reissued).toBeDefined();
+    expect(reissued!.id).not.toBe(firstShare!.id);
   });
 
   it('persists independent concurrent cells, clears without losing version, conflicts on stale writes, and deduplicates operation retries', async () => {
@@ -163,6 +187,7 @@ describe.skipIf(!databaseReady)('collaborative spreadsheets (isolated PostgreSQL
     expect(savedA.cell.version).toBe(1); expect(savedB.cell.version).toBe(1);
     expect(new Set([savedA.revision, savedB.revision])).toEqual(new Set([1, 2]));
     await expect(service.editCell(editorActor(), cellA)).resolves.toEqual(savedA);
+    await expect(service.editCell(ownerActor(), cellA)).rejects.toMatchObject({ response: expect.objectContaining({ code: 'OPERATION_ID_REUSED' }) });
     await expect(service.editCell(editorActor(), { ...cellA, input: 'different' })).rejects.toMatchObject({ response: expect.objectContaining({ code: 'OPERATION_ID_REUSED' }) });
     await expect(service.editCell(ownerActor(), { ...cellA, operationId: randomUUID(), input: 'stale', expectedCellVersion: 0 })).rejects.toBeInstanceOf(ConflictException);
     const clear = await service.editCell(editorActor(), { ...cellA, operationId: randomUUID(), input: '', expectedCellVersion: 1 });
@@ -187,17 +212,28 @@ describe.skipIf(!databaseReady)('collaborative spreadsheets (isolated PostgreSQL
     await database.transactionWithTenant(tenantA, tx => tx.membership.update({ where: { id: viewerMembership }, data: { status: 'active' } }));
   });
 
+  it('honors spreadsheet-share notification preferences', async () => {
+    await notifications.updatePreferences({ ...editorActor(), sessionId: editorSession }, { ...DEFAULT_NOTIFICATION_PREFERENCES, spreadsheetShares: false });
+    const sheet = await service.create(ownerActor(), 'M26 notification preference');
+    documentIds.push(sheet.id);
+    await service.share(ownerActor(), sheet.id, [editorMembership], 'VIEWER');
+    await notifications.processTenant(tenantA);
+    const page = await notifications.list({ ...editorActor(), sessionId: editorSession });
+    expect(page.items.some(item => item.kind === 'spreadsheet_shared' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === sheet.id)).toBe(false);
+    await notifications.updatePreferences({ ...editorActor(), sessionId: editorSession }, DEFAULT_NOTIFICATION_PREFERENCES);
+  });
+
   it('denies unauthorized realtime subscriptions and sends no cell content after revocation commits', async () => {
     const sheet = await service.create(ownerActor(), 'M26 realtime sheet');
     documentIds.push(sheet.id);
-    const mockSessions = { validate: async (token: string) => { const session = sessionTokens.get(token); if (!session) throw new Error('invalid session'); return { session }; } };
     const memberships = new MembershipService(database);
-    const ownerToken = `m26-session-owner-${suffix}`;
-    const ownerValidated = await mockSessions.validate(ownerToken);
+    const ownerToken = ownerTokenValue;
+    const ownerValidated = await sessions.validate(ownerToken);
     expect(ownerValidated.session.currentTenantId).toBe(tenantA);
     expect(await memberships.verifyActiveMembership(ownerUser, tenantA)).toMatchObject({ id: ownerMembership, status: 'active' });
     http = createServer();
-    gateway = new RealtimeGateway(http, mockSessions as never, memberships, database, new MessagingService(database, rbac), undefined, service);
+    gateway = new RealtimeGateway(http, sessions, memberships, database, new MessagingService(database, rbac), undefined, service);
+    clearInterval((gateway as unknown as { timer: NodeJS.Timeout }).timer);
     await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
     const address = http.address();
     if (!address || typeof address === 'string') throw new Error('Realtime test server did not bind');
@@ -209,24 +245,58 @@ describe.skipIf(!databaseReady)('collaborative spreadsheets (isolated PostgreSQL
       return socket;
     };
     const ownerSocket = await connect(ownerToken);
-    const viewerSocket = await connect(`m26-session-viewer-${suffix}`);
+    const viewerSocket = await connect(viewerTokenValue);
     const denied = await socketAck(viewerSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id });
     expect(denied).toMatchObject({ ok: false, error: 'not_found' });
     expect((await socketAck(ownerSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
     await service.share(ownerActor(), sheet.id, [editorMembership], 'EDITOR');
-    const editorSocket = await connect(`m26-session-editor-${suffix}`);
+    const editorSocket = await connect(editorTokenValue);
     expect((await socketAck(editorSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
     let editorCellEvents = 0;
     editorSocket.on('spreadsheet:event', (event: { type?: string }) => { if (event?.type === 'cell_updated') editorCellEvents += 1; });
+    let accessRevocations = 0;
+    editorSocket.on('spreadsheet:access_revoked', () => { accessRevocations++; });
+    const permission = waitForPermissionEvent(editorSocket, editorMembership, 'EDITOR');
+    await service.revoke(ownerActor(), sheet.id, editorMembership);
+    await service.share(ownerActor(), sheet.id, [editorMembership], 'EDITOR');
+    await (gateway as unknown as { dispatchSpreadsheetEvents(tenantId: string): Promise<void> }).dispatchSpreadsheetEvents(tenantA);
+    await expect(permission).resolves.toMatchObject({ type: 'permission_changed', membershipId: editorMembership, role: 'EDITOR' });
+    expect(accessRevocations).toBe(0); // queued revoke was superseded by the current grant
+
+    const downgraded = waitForPermissionEvent(editorSocket, editorMembership, 'VIEWER');
+    await service.changeRole(ownerActor(), sheet.id, editorMembership, 'VIEWER');
+    await (gateway as unknown as { dispatchSpreadsheetEvents(tenantId: string): Promise<void> }).dispatchSpreadsheetEvents(tenantA);
+    await expect(downgraded).resolves.toMatchObject({ role: 'VIEWER' });
+    await expect(service.editCell(editorActor(), { operationId: randomUUID(), spreadsheetId: sheet.id, row: 1, column: 1, input: 'blocked viewer write', expectedCellVersion: 0 })).rejects.toBeInstanceOf(ForbiddenException);
+
+    await service.changeRole(ownerActor(), sheet.id, editorMembership, 'EDITOR');
+    await (gateway as unknown as { dispatchSpreadsheetEvents(tenantId: string): Promise<void> }).dispatchSpreadsheetEvents(tenantA);
     const revoked = waitForSocketEvent<{ spreadsheetId: string }>(editorSocket, 'spreadsheet:access_revoked');
     await service.revoke(ownerActor(), sheet.id, editorMembership);
+    await (gateway as unknown as { dispatchSpreadsheetEvents(tenantId: string): Promise<void> }).dispatchSpreadsheetEvents(tenantA);
     await expect(revoked).resolves.toEqual({ spreadsheetId: sheet.id });
     const operationId = randomUUID();
     const ownerCellEvent = waitForCellEvent(ownerSocket, operationId);
     await service.editCell(ownerActor(), { operationId, spreadsheetId: sheet.id, row: 2, column: 1, input: 'after revoke', expectedCellVersion: 0 });
+    await (gateway as unknown as { dispatchSpreadsheetEvents(tenantId: string): Promise<void> }).dispatchSpreadsheetEvents(tenantA);
     const ownerEvent = await ownerCellEvent;
     expect(ownerEvent).toMatchObject({ type: 'cell_updated', spreadsheetId: sheet.id, operationId });
-    await new Promise(resolve => setTimeout(resolve, 750));
     expect(editorCellEvents).toBe(0);
+
+    await service.share(ownerActor(), sheet.id, [editorMembership], 'EDITOR');
+    const suspendedSocket = await connect(editorTokenValue);
+    expect((await socketAck(suspendedSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
+    const suspendedNotice = waitForSocketEvent<{ spreadsheetId: string }>(suspendedSocket, 'spreadsheet:access_revoked');
+    await database.transactionWithTenant(tenantA, tx => tx.membership.update({ where: { id: editorMembership }, data: { status: 'suspended' } }));
+    await (gateway as unknown as { recheckConnections(): Promise<void> }).recheckConnections();
+    await expect(suspendedNotice).resolves.toEqual({ spreadsheetId: sheet.id });
+
+    await database.transactionWithTenant(tenantA, tx => tx.membership.update({ where: { id: editorMembership }, data: { status: 'active' } }));
+    const terminatedSocket = await connect(editorTokenValue);
+    expect((await socketAck(terminatedSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
+    const terminatedNotice = waitForSocketEvent<{ spreadsheetId: string }>(terminatedSocket, 'spreadsheet:access_revoked');
+    await database.session.update({ where: { id: editorSession }, data: { revokedAt: new Date() } });
+    await (gateway as unknown as { recheckConnections(): Promise<void> }).recheckConnections();
+    await expect(terminatedNotice).resolves.toEqual({ spreadsheetId: sheet.id });
   }, 30_000);
 });

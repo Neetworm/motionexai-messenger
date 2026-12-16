@@ -1,0 +1,378 @@
+.sheets {
+  --line: var(--premium-border, #d7e3f5);
+  --ink: var(--premium-ink, #10234e);
+  --blue: #124ec2;
+  color: var(--ink);
+  font-size: 14px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.sheets svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+.sheets h1,
+.sheets h2,
+.sheets h3 {
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.sheets h1 {
+  font-size: clamp(19px, 2vw, 26px);
+}
+.sheets h2 {
+  font-size: 18px;
+}
+.sheets p,
+.sheets small,
+.sheets time {
+  color: var(--premium-muted, #455979);
+}
+.sheets small,
+.sheets time {
+  font-size: 12px;
+}
+.sheets header,
+.sheets :global(.bar),
+.sheets :global(.tools),
+.sheets :global(.person),
+.sheets :global(.formula),
+.sheets :global(.alert),
+.sheets :global(.chips),
+.sheets :global(.restricted),
+.sheets :global(.matches) label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sheets :global(.hero),
+.sheets :global(.heading),
+.sheets :global(.collection),
+.sheets :global(.viewport) {
+  border: 1px solid var(--line);
+  background: white;
+  box-shadow: var(--premium-shadow);
+  border-radius: 16px;
+}
+.sheets :global(.hero) {
+  padding: clamp(16px, 3vw, 34px);
+  background:
+    radial-gradient(ellipse at 72% 120%, #beecff, transparent 48%),
+    linear-gradient(115deg, #fff, #edf5ff 54%, #e1e3ff);
+}
+.sheets :global(.mark) {
+  padding: 13px;
+  border-radius: 15px;
+  color: white;
+  background: linear-gradient(140deg, #09b7c5, #1857dc 68%, #724fe9);
+  box-shadow: 0 8px 24px #235ecc35;
+}
+.sheets :global(.mark) svg {
+  width: 28px;
+  height: 28px;
+}
+.sheets :global(.hero) div:nth-child(2),
+.sheets :global(.heading) > div,
+.sheets :global(.person) > :first-child {
+  flex: 1;
+  min-width: min(155px, 100%);
+}
+.sheets :global(.bar) {
+  justify-content: space-between;
+  margin: 18px 0;
+}
+.sheets :global(.bar) input {
+  flex: 1;
+  max-width: 440px;
+  background: white;
+}
+.sheets :global(.collection) {
+  margin: 16px 0;
+  overflow: hidden;
+}
+.sheets :global(.collection) h2,
+.sheets :global(.collection) p,
+.sheets :global(.file) {
+  padding: 16px 20px;
+}
+.sheets :global(.collection) h2 {
+  background: linear-gradient(100deg, #f3f7ff, white);
+}
+.sheets :global(.collection) h2 small,
+.sheets :global(.file) b,
+.sheets :global(.chips) button,
+.sheets abbr {
+  border-radius: 24px;
+  background: #e5efff;
+  color: #1447ad;
+  font-size: 12px;
+  padding: 4px 10px;
+}
+.sheets :global(.file) {
+  display: grid;
+  grid-template-columns: minmax(170px, 2fr) 1.1fr 84px 1.4fr 88px;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+}
+.sheets :global(.file):hover {
+  background: #f8fbff;
+}
+.sheets :global(.file) > button,
+.sheets :global(.chips) button,
+.sheets :global(.heading) span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sheets :global(.file) > button {
+  font-weight: 600;
+  text-align: left;
+  color: var(--blue);
+  min-width: 0;
+}
+.sheets :global(.file) b {
+  justify-self: start;
+}
+.sheets b[data-role='EDITOR'] {
+  background: #e1f8f4;
+  color: #006857;
+}
+.sheets b[data-role='VIEWER'] {
+  background: #eeeaff;
+  color: #6034a0;
+}
+.sheets :global(.heading) {
+  padding: 14px;
+  margin-bottom: 12px;
+}
+.sheets :global(.heading) h1 {
+  font-size: 19px;
+}
+.sheets :global(.heading) span {
+  font-size: 13px;
+  color: #34506e;
+  flex-wrap: wrap;
+}
+.sheets :global(.presence) abbr {
+  background: #d9f6f3;
+  color: #006857;
+  text-decoration: none;
+}
+.sheets :global(.tools),
+.sheets :global(.formula) {
+  border: 1px solid var(--line);
+  background: #f4f8ff;
+  padding: 4px 10px;
+  gap: 4px;
+}
+.sheets :global(.tools) {
+  border-radius: 12px 12px 0 0;
+}
+.sheets :global(.tools) b {
+  color: var(--blue);
+  min-width: 56px;
+}
+.sheets :global(.tools) span {
+  margin-right: 8px;
+  font-weight: 600;
+}
+.sheets :global(.tools) small {
+  margin-left: auto;
+}
+.sheets :global(.tools) button {
+  padding: 0 8px;
+}
+.sheets :global(.formula) {
+  background: white;
+  border-block: none;
+  flex-wrap: nowrap;
+}
+.sheets :global(.formula) i {
+  font: italic 18px Georgia;
+  color: #546581;
+  padding: 0 12px;
+  border-right: 1px solid var(--line);
+}
+.sheets :global(.formula) input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 10px;
+}
+.sheets :global(.viewport) {
+  height: clamp(290px, calc(100dvh - 320px), 960px);
+  overflow: auto;
+  border-radius: 0 0 12px 12px;
+  scroll-padding: 36px 4px 4px 52px;
+}
+.sheets table {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  width: 3376px;
+  font-size: 13px;
+}
+.sheets th,
+.sheets td {
+  width: 128px;
+  height: 32px;
+  padding: 0 8px;
+  border-right: 1px solid #dbe4ef;
+  border-bottom: 1px solid #dbe4ef;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheets th {
+  position: sticky;
+  left: 0;
+  background: #eff4fb;
+  color: #455979;
+  font-size: 12px;
+  font-weight: 600;
+  z-index: 1;
+}
+.sheets th:first-child {
+  width: 48px;
+}
+.sheets thead th {
+  top: 0;
+  left: auto;
+  z-index: 2;
+}
+.sheets thead th:first-child {
+  left: 0;
+  z-index: 3;
+}
+.sheets th:global(.selected) {
+  background: #cfe3ff;
+  color: #0a419e;
+}
+.sheets td[aria-selected='true'] {
+  background: #eaf3ff;
+}
+.sheets td:global(.current),
+.sheets td:global(.current):focus-visible {
+  outline: 2px solid #1261dc;
+  outline-offset: -2px;
+}
+.sheets td input {
+  width: 100%;
+  background: white;
+  outline: none !important;
+}
+.sheets td:global(.pending) {
+  box-shadow: inset 0 -3px #e49610;
+}
+.sheets td:global(.issue) {
+  background: #ffebdc;
+}
+.sheets dialog {
+  width: min(520px, 94vw);
+  max-height: 88dvh;
+  overflow: auto;
+  border-radius: 20px;
+  padding: clamp(16px, 3vw, 26px);
+  margin: auto;
+  color: inherit;
+  box-shadow: 0 32px 100px #0c235040;
+}
+.sheets dialog::backdrop {
+  background: #091c4a66;
+  backdrop-filter: blur(3px);
+}
+.sheets dialog header {
+  justify-content: space-between;
+  flex-wrap: nowrap;
+}
+.sheets dialog label {
+  display: block;
+  font-weight: 600;
+}
+.sheets dialog input[type='search'],
+.sheets form input {
+  margin: 8px 0;
+}
+.sheets :global(.restricted),
+.sheets [role='alert'] {
+  background: #e6f8f5;
+  color: #086352;
+  border-radius: 10px;
+  font-size: 13px;
+  padding: 12px;
+  margin: 14px 0;
+}
+.sheets [role='alert'] {
+  background: #fff1de;
+  color: #873800;
+}
+.sheets :global(.chips) {
+  gap: 6px;
+}
+.sheets :global(.matches) {
+  max-height: 145px;
+  overflow: auto;
+  padding: 8px 0;
+}
+.sheets :global(.matches) label {
+  padding: 7px;
+  cursor: pointer;
+}
+.sheets :global(.matches) label:hover {
+  background: #eff6ff;
+}
+.sheets :global(.person) {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding-top: 10px;
+  gap: 6px;
+}
+.sheets :global(.person) small {
+  display: block;
+}
+.sheets select {
+  border: 1px solid #b8cae3;
+  background: white;
+  padding: 8px;
+  border-radius: 9px;
+}
+.sheets fieldset {
+  min-width: 0;
+}
+.sheets form button {
+  margin-top: 14px;
+}
+@media (max-width: 1050px) {
+  .sheets :global(.file) {
+    grid-template-columns: 1fr auto;
+  }
+  .sheets :global(.file) > button {
+    grid-column: 1/-1;
+  }
+  .sheets :global(.tools) small {
+    display: none;
+  }
+}
+@media (max-width: 550px) {
+  .sheets :global(.hero) > button {
+    width: 100%;
+  }
+  .sheets :global(.tools) span {
+    display: none;
+  }
+  .sheets :global(.tools) button {
+    padding: 0 5px;
+  }
+  .sheets :global(.heading) {
+    gap: 8px;
+  }
+  .sheets :global(.file) {
+    padding: 12px;
+  }
+  .sheets :global(.viewport) {
+    height: 52dvh;
+  }
+}
