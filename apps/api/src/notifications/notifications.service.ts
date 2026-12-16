@@ -7,6 +7,7 @@ import {enterpriseTarget,enterpriseFilters} from './enterprise-access';
 import {loadScope} from '../announcements/scope';
 import { conversationEligible } from './notification-intents';
 import { parseCursor,parsePreferences,preferenceAllows,uuid } from './policy';
+import { spreadsheetRole } from '../spreadsheets/policy';
 export type NotificationActor=ActorContext & {sessionId:string};
 export type NotificationChange={tenantId:string;userId:string};
 @Injectable()
@@ -20,10 +21,11 @@ export class NotificationsService implements OnModuleInit,OnModuleDestroy {
  onModuleDestroy(){this.closed=true;if(this.timer)clearInterval(this.timer);this.listeners.clear();}
  private warn(){if(Date.now()-this.lastWarn>60000){this.lastWarn=Date.now();this.logger.warn('Notification processing will retry; inspect database availability');}}
  private async actor<T>(actor:NotificationActor,fn:(tx:Prisma.TransactionClient,a:CurrentActorContext)=>Promise<T>){return this.db.transactionWithTenant(actor.tenantId,async tx=>{const a=await this.rbac.currentActor(tx,actor);const s=await tx.session.findFirst({where:{id:actor.sessionId,userId:a.userId,currentTenantId:a.tenantId,revokedAt:null,expiresAt:{gt:new Date()}},select:{id:true}});if(!s)throw new ForbiddenException('Active workspace session required');return fn(tx,a);});}
- private async prefs(tx:Prisma.TransactionClient,a:CurrentActorContext):Promise<NotificationPreferences>{const p=await tx.notificationPreference.findUnique({where:{tenantId_membershipId:{tenantId:a.tenantId,membershipId:a.membershipId}}});if(!p)return {...DEFAULT_NOTIFICATION_PREFERENCES};const {directMessages,channelMessages,meetingMessages,meetingInvites,announcements,tasks,sound,browser}=p;return {directMessages,channelMessages,meetingMessages,meetingInvites,announcements,tasks,sound,browser};}
+ private async prefs(tx:Prisma.TransactionClient,a:CurrentActorContext):Promise<NotificationPreferences>{const p=await tx.notificationPreference.findUnique({where:{tenantId_membershipId:{tenantId:a.tenantId,membershipId:a.membershipId}}});if(!p)return {...DEFAULT_NOTIFICATION_PREFERENCES};const {directMessages,channelMessages,meetingMessages,meetingInvites,announcements,tasks,spreadsheetShares,sound,browser}=p;return {directMessages,channelMessages,meetingMessages,meetingInvites,announcements,tasks,spreadsheetShares,sound,browser};}
  private async target(tx:Prisma.TransactionClient,a:CurrentActorContext,row:NotificationJob,scope?:Awaited<ReturnType<typeof loadScope>>):Promise<NotificationView['target']|null>{
   if(row.tenantId!==a.tenantId||row.membershipId!==a.membershipId)return null;
   if(row.announcementId||row.taskId)return enterpriseTarget(tx,a,row,scope);
+  if(row.spreadsheetId)return await spreadsheetRole(tx,a,row.spreadsheetId)?{type:'spreadsheet',spreadsheetId:row.spreadsheetId}:null;
   if(row.messageId){const m=await tx.message.findFirst({where:{tenantId:a.tenantId,id:row.messageId},include:{conversation:true}});if(!m||!await conversationEligible(tx,a,m.conversation))return null;const meeting=m.conversation.kind==='meeting'?await tx.meeting.findFirst({where:{tenantId:a.tenantId,conversationId:m.conversationId},select:{id:true}}):null;return {type:'conversation',conversationId:m.conversationId,messageId:m.id,...(meeting?{meetingId:meeting.id}:{})};}
   if(row.meetingId){const p=await tx.meetingParticipant.findFirst({where:{tenantId:a.tenantId,meetingId:row.meetingId,membershipId:a.membershipId,response:{not:'removed'}},include:{meeting:true}});if(!p||p.meeting.status==='cancelled'||(row.kind==='missed_call'&&p.response!=='missed'))return null;return {type:'meeting',meetingId:p.meetingId};}return null;
  }
@@ -35,7 +37,19 @@ export class NotificationsService implements OnModuleInit,OnModuleDestroy {
    const ids:string[]=[];for(const c of candidates)if(await conversationEligible(tx,a,c))ids.push(c.id);
    const meetings={tenantId:a.tenantId,status:{not:'cancelled'}};
    const scope=await loadScope(tx,a.tenantId);const enterprise=enterpriseFilters(a,scope);
-   const otherTargets:Prisma.NotificationJobWhereInput={OR:[{message:{is:{tenantId:a.tenantId,conversationId:{in:ids}}}},{kind:'meeting_invite',meeting:{is:{...meetings,participants:{some:{tenantId:a.tenantId,membershipId:a.membershipId,response:{not:'removed'}}}}}},{kind:'missed_call',meeting:{is:{...meetings,participants:{some:{tenantId:a.tenantId,membershipId:a.membershipId,response:'missed'}}}}}]};
+   const spreadsheetTarget:Prisma.NotificationJobWhereInput={
+    kind:'spreadsheet_shared',
+    spreadsheet:{is:{tenantId:a.tenantId,OR:[
+     {ownerMembershipId:a.membershipId},
+     {collaborators:{some:{tenantId:a.tenantId,membershipId:a.membershipId,membership:{is:{status:'active'}}}}},
+    ]}},
+   };
+   const otherTargets:Prisma.NotificationJobWhereInput={OR:[
+    {message:{is:{tenantId:a.tenantId,conversationId:{in:ids}}}},
+    {kind:'meeting_invite',meeting:{is:{...meetings,participants:{some:{tenantId:a.tenantId,membershipId:a.membershipId,response:{not:'removed'}}}}}},
+    {kind:'missed_call',meeting:{is:{...meetings,participants:{some:{tenantId:a.tenantId,membershipId:a.membershipId,response:'missed'}}}}},
+    spreadsheetTarget,
+   ]};
    const unreadCounts=await Promise.all([...enterprise.map(filter=>tx.notificationJob.count({where:{AND:[own,filter,{readAt:null}]}})),tx.notificationJob.count({where:{AND:[own,otherTargets,{readAt:null}]}})]);
    const unread=unreadCounts.reduce((total,count)=>total+count,0);
    const windowFilters:Prisma.NotificationJobWhereInput[]=[...(unreadOnly?[{readAt:null}]:[]),...(parsed?[{OR:[{createdAt:{lt:parsed.createdAt}},{createdAt:parsed.createdAt,id:{lt:parsed.id}}]}]:[])];

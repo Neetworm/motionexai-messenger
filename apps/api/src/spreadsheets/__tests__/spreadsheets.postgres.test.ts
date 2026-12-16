@@ -1,0 +1,232 @@
+import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { io as createSocket, type Socket } from 'socket.io-client';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import type { Role } from '@motionexai/contracts';
+import { PrismaService } from '../../database/prisma.service';
+import { assertIsolatedTestDatabase, canRunDatabaseTests } from '../../database/test-database';
+import { RbacService, type ActorContext } from '../../auth/rbac.service';
+import { AuditService } from '../../auth/audit.service';
+import { MembershipService } from '../../auth/membership.service';
+import { MessagingService } from '../../messaging/messaging.service';
+import { RealtimeGateway } from '../../messaging/realtime.gateway';
+import { NotificationsService } from '../../notifications/notifications.service';
+import { SpreadsheetsService } from '../spreadsheets.service';
+
+const databaseReady = canRunDatabaseTests(true);
+const database = new PrismaService();
+const rbac = new RbacService();
+const service = new SpreadsheetsService(database, rbac, new AuditService(database));
+const notifications = new NotificationsService(database, rbac);
+const suffix = randomUUID().replaceAll('-', '');
+let tenantA = '';
+let tenantB = '';
+let ownerUser = '';
+let editorUser = '';
+let viewerUser = '';
+let otherUser = '';
+let ownerMembership = '';
+let editorMembership = '';
+let viewerMembership = '';
+let otherMembership = '';
+let ownerSession = '';
+let editorSession = '';
+let viewerSession = '';
+let otherSession = '';
+const sessionTokens = new Map<string, { id: string; userId: string; currentTenantId: string | null; revokedAt: Date | null; expiresAt: Date }>();
+
+const actor = (userId: string, tenantId: string, membershipRole: Role): ActorContext => ({ userId, tenantId, role: membershipRole });
+const ownerActor = () => actor(ownerUser, tenantA, 'owner' as Role);
+const editorActor = () => actor(editorUser, tenantA, 'member' as Role);
+const viewerActor = () => actor(viewerUser, tenantA, 'member' as Role);
+const otherActor = () => actor(otherUser, tenantB, 'owner' as Role);
+
+async function createIdentity(name: string, role: string, tenantId: string) {
+  const user = await database.user.create({ data: { keycloakSub: `m26-${name}-${suffix}`, displayName: `M26 ${name}` } });
+  const membership = await database.transactionWithTenant(tenantId, tx => tx.membership.create({ data: { tenantId, userId: user.id, role } }));
+  const id = randomUUID();
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+  await database.session.create({ data: { id, userId: user.id, keycloakSub: user.keycloakSub, currentTenantId: tenantId, expiresAt } });
+  const token = `m26-session-${name}-${suffix}`;
+  sessionTokens.set(token, { id, userId: user.id, currentTenantId: tenantId, revokedAt: null, expiresAt });
+  return { userId: user.id, membershipId: membership.id, sessionId: id, token };
+}
+
+async function waitForSocketEvent<T>(socket: Socket, name: string, timeoutMs = 5_000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { socket.off(name, handler); reject(new Error(`Timed out waiting for ${name}`)); }, timeoutMs);
+    const handler = (event: T) => { clearTimeout(timer); resolve(event); };
+    socket.on(name, handler);
+  });
+}
+
+async function waitForCellEvent(socket: Socket, operationId: string, timeoutMs = 5_000): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { socket.off('spreadsheet:event', handler); reject(new Error('Timed out waiting for cell update')); }, timeoutMs);
+    const handler = (event: { type?: string; operationId?: string }) => {
+      if (event?.type !== 'cell_updated' || event.operationId !== operationId) return;
+      clearTimeout(timer); socket.off('spreadsheet:event', handler); resolve(event);
+    };
+    socket.on('spreadsheet:event', handler);
+  });
+}
+
+function socketAck(socket: Socket, event: string, body: unknown): Promise<{ ok: boolean; error?: string; revision?: number }> {
+  return new Promise((resolve, reject) => {
+    socket.timeout(5_000).emit(event, body, (error: Error | null, response?: { ok: boolean; error?: string; revision?: number }) => {
+      if (error || !response) reject(error ?? new Error('Socket acknowledgement missing'));
+      else resolve(response);
+    });
+  });
+}
+
+describe.skipIf(!databaseReady)('collaborative spreadsheets (isolated PostgreSQL)', () => {
+  let http: ReturnType<typeof createServer>;
+  let gateway: RealtimeGateway | undefined;
+  const sockets: Socket[] = [];
+  const documentIds: string[] = [];
+
+  beforeAll(async () => {
+    await database.$connect();
+    await assertIsolatedTestDatabase(database);
+    const organizationA = await database.organization.create({ data: { name: `M26 workspace A ${suffix}`, slug: `m26-a-${suffix}` } });
+    const organizationB = await database.organization.create({ data: { name: `M26 workspace B ${suffix}`, slug: `m26-b-${suffix}` } });
+    tenantA = organizationA.id; tenantB = organizationB.id;
+    const owner = await createIdentity('owner', 'owner', tenantA);
+    const editor = await createIdentity('editor', 'member', tenantA);
+    const viewer = await createIdentity('viewer', 'member', tenantA);
+    const other = await createIdentity('other-tenant-owner', 'owner', tenantB);
+    ownerUser = owner.userId; ownerMembership = owner.membershipId; ownerSession = owner.sessionId;
+    editorUser = editor.userId; editorMembership = editor.membershipId; editorSession = editor.sessionId;
+    viewerUser = viewer.userId; viewerMembership = viewer.membershipId; viewerSession = viewer.sessionId;
+    otherUser = other.userId; otherMembership = other.membershipId; otherSession = other.sessionId;
+  });
+
+  afterAll(async () => {
+    for (const socket of sockets) socket.disconnect();
+    if (gateway) await gateway.close();
+    if (databaseReady) {
+      for (const tenantId of [tenantA, tenantB].filter(Boolean)) {
+        try {
+          await database.transactionWithTenant(tenantId, async tx => {
+            await tx.spreadsheetDocument.deleteMany({ where: { tenantId, id: { in: documentIds } } });
+            await tx.membership.deleteMany({ where: { tenantId, id: { in: [ownerMembership, editorMembership, viewerMembership, otherMembership] } } });
+          });
+        } catch { /* The isolated verification database is dropped by the runner. */ }
+      }
+      try {
+        await database.session.updateMany({ where: { id: { in: [ownerSession, editorSession, viewerSession, otherSession] } }, data: { revokedAt: new Date() } });
+      } catch { /* Session rows are confined to the isolated verification database. */ }
+      await database.$disconnect();
+    }
+  });
+
+  it('applies forced tenant RLS and persists owner/editor/viewer sharing, listings, snapshots and notifications', async () => {
+    const rls = await database.transactionWithTenant(tenantA, tx => tx.$queryRaw<Array<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>>`
+      SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+      FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname='public' AND c.relname IN ('spreadsheet_documents','spreadsheet_collaborators','spreadsheet_cells','spreadsheet_edit_operations','spreadsheet_outbox_events')
+    `);
+    expect(rls).toHaveLength(5);
+    expect(rls.every(table => table.relrowsecurity && table.relforcerowsecurity)).toBe(true);
+
+    const sheet = await service.create(ownerActor(), 'M26 durable sheet');
+    documentIds.push(sheet.id);
+    expect((await service.getSnapshot(ownerActor(), sheet.id)).document.role).toBe('OWNER');
+    await service.share(ownerActor(), sheet.id, [editorMembership, viewerMembership], 'EDITOR');
+    await service.changeRole(ownerActor(), sheet.id, viewerMembership, 'VIEWER');
+    const editorList = await service.list(editorActor());
+    const viewerList = await service.list(viewerActor());
+    expect(editorList).toContainEqual(expect.objectContaining({ id: sheet.id, role: 'EDITOR' }));
+    expect(viewerList).toContainEqual(expect.objectContaining({ id: sheet.id, role: 'VIEWER' }));
+    expect(await service.listCollaborators(ownerActor(), sheet.id)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ membershipId: ownerMembership, role: 'OWNER' }),
+      expect.objectContaining({ membershipId: editorMembership, role: 'EDITOR' }),
+      expect.objectContaining({ membershipId: viewerMembership, role: 'VIEWER' }),
+    ]));
+    expect((await service.searchMembers(ownerActor(), 'M26 editor')).some(member => member.membershipId === editorMembership)).toBe(true);
+
+    await notifications.processTenant(tenantA);
+    const page = await notifications.list({ ...editorActor(), sessionId: editorSession });
+    expect(page.items.some(item => item.kind === 'spreadsheet_shared' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === sheet.id)).toBe(true);
+  });
+
+  it('persists independent concurrent cells, clears without losing version, conflicts on stale writes, and deduplicates operation retries', async () => {
+    const sheet = await service.create(ownerActor(), 'M26 editing sheet');
+    documentIds.push(sheet.id);
+    await service.share(ownerActor(), sheet.id, [editorMembership, viewerMembership], 'EDITOR');
+    await service.changeRole(ownerActor(), sheet.id, viewerMembership, 'VIEWER');
+    const cellA = { operationId: randomUUID(), spreadsheetId: sheet.id, row: 0, column: 0, input: 'text', expectedCellVersion: 0 };
+    const cellB = { operationId: randomUUID(), spreadsheetId: sheet.id, row: 0, column: 1, input: '42', expectedCellVersion: 0 };
+    const [savedA, savedB] = await Promise.all([service.editCell(editorActor(), cellA), service.editCell(ownerActor(), cellB)]);
+    expect(savedA.cell.version).toBe(1); expect(savedB.cell.version).toBe(1);
+    expect(new Set([savedA.revision, savedB.revision])).toEqual(new Set([1, 2]));
+    await expect(service.editCell(editorActor(), cellA)).resolves.toEqual(savedA);
+    await expect(service.editCell(editorActor(), { ...cellA, input: 'different' })).rejects.toMatchObject({ response: expect.objectContaining({ code: 'OPERATION_ID_REUSED' }) });
+    await expect(service.editCell(ownerActor(), { ...cellA, operationId: randomUUID(), input: 'stale', expectedCellVersion: 0 })).rejects.toBeInstanceOf(ConflictException);
+    const clear = await service.editCell(editorActor(), { ...cellA, operationId: randomUUID(), input: '', expectedCellVersion: 1 });
+    expect(clear.cell).toMatchObject({ input: '', version: 2 });
+    const snapshot = await service.getSnapshot(viewerActor(), sheet.id);
+    expect(snapshot.cells).toEqual(expect.arrayContaining([expect.objectContaining({ row: 0, column: 0, input: '', version: 2 })]));
+    await expect(service.editCell(viewerActor(), { ...cellB, operationId: randomUUID(), input: 'blocked', expectedCellVersion: 0 })).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('denies cross-tenant reads and sharing, rejects suspended members, and protects the sole owner', async () => {
+    const sheetA = await service.create(ownerActor(), 'Tenant A only');
+    const sheetB = await service.create(otherActor(), 'Tenant B only');
+    documentIds.push(sheetA.id, sheetB.id);
+    await expect(service.getSnapshot(ownerActor(), sheetB.id)).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.share(ownerActor(), sheetA.id, [otherMembership], 'EDITOR')).rejects.toThrow(/unavailable/);
+    await expect(service.changeRole(ownerActor(), sheetA.id, ownerMembership, 'VIEWER')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.revoke(ownerActor(), sheetA.id, ownerMembership)).rejects.toBeInstanceOf(ForbiddenException);
+    await service.share(ownerActor(), sheetA.id, [viewerMembership], 'VIEWER');
+    await database.transactionWithTenant(tenantA, tx => tx.membership.update({ where: { id: viewerMembership }, data: { status: 'suspended' } }));
+    await expect(service.getSnapshot(viewerActor(), sheetA.id)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.share(ownerActor(), sheetA.id, [viewerMembership], 'EDITOR')).rejects.toThrow(/unavailable/);
+    await database.transactionWithTenant(tenantA, tx => tx.membership.update({ where: { id: viewerMembership }, data: { status: 'active' } }));
+  });
+
+  it('denies unauthorized realtime subscriptions and sends no cell content after revocation commits', async () => {
+    const sheet = await service.create(ownerActor(), 'M26 realtime sheet');
+    documentIds.push(sheet.id);
+    const mockSessions = { validate: async (token: string) => { const session = sessionTokens.get(token); if (!session) throw new Error('invalid session'); return { session }; } };
+    const memberships = new MembershipService(database);
+    const ownerToken = `m26-session-owner-${suffix}`;
+    const ownerValidated = await mockSessions.validate(ownerToken);
+    expect(ownerValidated.session.currentTenantId).toBe(tenantA);
+    expect(await memberships.verifyActiveMembership(ownerUser, tenantA)).toMatchObject({ id: ownerMembership, status: 'active' });
+    http = createServer();
+    gateway = new RealtimeGateway(http, mockSessions as never, memberships, database, new MessagingService(database, rbac), undefined, service);
+    await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+    const address = http.address();
+    if (!address || typeof address === 'string') throw new Error('Realtime test server did not bind');
+    const url = `http://127.0.0.1:${address.port}`;
+    const connect = async (token: string) => {
+      const socket = createSocket(url, { auth: { token }, transports: ['websocket'], reconnection: false });
+      sockets.push(socket);
+      await new Promise<void>((resolve, reject) => { socket.once('connect', () => resolve()); socket.once('connect_error', reject); });
+      return socket;
+    };
+    const ownerSocket = await connect(ownerToken);
+    const viewerSocket = await connect(`m26-session-viewer-${suffix}`);
+    const denied = await socketAck(viewerSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id });
+    expect(denied).toMatchObject({ ok: false, error: 'not_found' });
+    expect((await socketAck(ownerSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
+    await service.share(ownerActor(), sheet.id, [editorMembership], 'EDITOR');
+    const editorSocket = await connect(`m26-session-editor-${suffix}`);
+    expect((await socketAck(editorSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
+    let editorCellEvents = 0;
+    editorSocket.on('spreadsheet:event', (event: { type?: string }) => { if (event?.type === 'cell_updated') editorCellEvents += 1; });
+    const revoked = waitForSocketEvent<{ spreadsheetId: string }>(editorSocket, 'spreadsheet:access_revoked');
+    await service.revoke(ownerActor(), sheet.id, editorMembership);
+    await expect(revoked).resolves.toEqual({ spreadsheetId: sheet.id });
+    const operationId = randomUUID();
+    const ownerCellEvent = waitForCellEvent(ownerSocket, operationId);
+    await service.editCell(ownerActor(), { operationId, spreadsheetId: sheet.id, row: 2, column: 1, input: 'after revoke', expectedCellVersion: 0 });
+    const ownerEvent = await ownerCellEvent;
+    expect(ownerEvent).toMatchObject({ type: 'cell_updated', spreadsheetId: sheet.id, operationId });
+    await new Promise(resolve => setTimeout(resolve, 750));
+    expect(editorCellEvents).toBe(0);
+  }, 30_000);
+});
