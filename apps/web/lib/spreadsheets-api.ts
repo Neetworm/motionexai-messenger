@@ -51,6 +51,8 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
   private generation = 0;
   private opening: Promise<Socket> | null = null;
   private disposed = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
   private readonly socketListeners: Array<() => void> = [];
 
   constructor(private readonly config: SpreadsheetClientConfig) {
@@ -149,8 +151,8 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
       const disconnect = (reason: string) => { if (generation === this.generation) this.onDisconnect(reason); };
       const error = (cause?: Error) => {
         if (generation !== this.generation) return;
-        if (cause?.message === 'unauthorized') this.revokeAll();
-        else this.onDisconnect('Realtime connection unavailable.');
+        this.onDisconnect(cause?.message === 'unauthorized' ? 'Session changed; reconnecting with the current session.' : 'Realtime connection unavailable.');
+        this.scheduleReconnect(socket);
       };
       const incoming = (event: SpreadsheetRealtimeEvent) => { if (generation === this.generation) this.onEvent(event); };
       const revoked = (event: { spreadsheetId?: string }) => {
@@ -162,9 +164,11 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
           this.removeEntry(entry);
         }
       };
+      const reconnectFailed = () => { if (generation === this.generation) this.scheduleReconnect(socket); };
       socket.on('connect', connect); socket.on('disconnect', disconnect); socket.on('connect_error', error);
+      socket.io.on('reconnect_failed', reconnectFailed);
       socket.on('spreadsheet:event', incoming); socket.on('spreadsheet:access_revoked', revoked);
-      this.socketListeners.push(() => { socket.off('connect', connect); socket.off('disconnect', disconnect); socket.off('connect_error', error); socket.off('spreadsheet:event', incoming); socket.off('spreadsheet:access_revoked', revoked); });
+      this.socketListeners.push(() => { socket.off('connect', connect); socket.off('disconnect', disconnect); socket.off('connect_error', error); socket.io.off('reconnect_failed', reconnectFailed); socket.off('spreadsheet:event', incoming); socket.off('spreadsheet:access_revoked', revoked); });
       if (socket.connected) connect(); else if (!socket.active) socket.connect();
       return socket;
     }).finally(() => { this.opening = null; });
@@ -172,6 +176,9 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
   }
 
   private async onConnect(): Promise<void> {
+    this.reconnectAttempt = 0;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     for (const entries of [...this.entries.values()]) for (const entry of [...entries]) {
       entry.state.connected = true;
       entry.handler({ type: 'connection_state', spreadsheetId: entry.spreadsheetId, connected: true });
@@ -190,6 +197,21 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
       entry.state.connected = false;
       entry.handler({ type: 'connection_state', spreadsheetId: entry.spreadsheetId, connected: false, reason });
     }
+    if (this.socket) this.scheduleReconnect(this.socket);
+  }
+
+  /** Socket.IO does not retry a server-initiated disconnect. Reconnect with a
+   * fresh token from the bound AuthProvider; authorization is rechecked by the
+   * server before the spreadsheet room is joined again. */
+  private scheduleReconnect(socket: Socket): void {
+    if (this.disposed || !this.entries.size || this.socket !== socket || socket.connected || this.reconnectTimer) return;
+    const delay = Math.min(10_000, 500 * 2 ** Math.min(this.reconnectAttempt++, 5));
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.disposed || !this.entries.size || this.socket !== socket || socket.connected) return;
+      if (socket.active) { this.scheduleReconnect(socket); return; }
+      try { socket.connect(); } catch { this.scheduleReconnect(socket); }
+    }, delay);
   }
 
   private initialize(entry: SubscriptionEntry, reason: 'initial_subscription' | 'reconnected'): Promise<void> {
@@ -205,7 +227,8 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
     const ack = await this.emitAck(socket, 'spreadsheet:subscribe', { spreadsheetId: entry.spreadsheetId });
     if (!ack.ok || !Number.isInteger(ack.revision)) {
       if (ack.error === 'not_found') throw new ApiClientError({ code: 'NOT_FOUND', status: 404, requestId: 'unknown', message: 'Spreadsheet is unavailable or access was revoked.' });
-      throw new ApiClientError({ code: 'FORBIDDEN', status: 403, requestId: 'unknown', message: 'Spreadsheet subscription was rejected.' });
+      if (ack.error === 'unauthorized') throw new ApiClientError({ code: 'UNAUTHENTICATED', status: 401, requestId: 'unknown', message: 'Spreadsheet session is not authorized. Renew the session and retry.' });
+      throw new ApiClientError({ code: 'INTERNAL_ERROR', status: 0, requestId: 'unknown', message: 'Spreadsheet subscription is temporarily unavailable.' });
     }
     const known = entry.state.revision ?? this.knownRevisions.get(entry.spreadsheetId) ?? null;
     await this.resynchronize(entry, reason, known, ack.revision);
@@ -301,17 +324,13 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
   }
 
   private isAccessDenied(error: unknown): boolean {
-    return error instanceof ApiClientError && [401, 403, 404].includes(error.status);
+    return error instanceof ApiClientError && [403, 404].includes(error.status);
   }
 
   private revokeEntry(entry: SubscriptionEntry): void {
     if (!entry.active) return;
     entry.handler({ type: 'access_revoked', spreadsheetId: entry.spreadsheetId });
     this.removeEntry(entry, true);
-  }
-
-  private revokeAll(): void {
-    for (const group of [...this.entries.values()]) for (const entry of [...group]) this.revokeEntry(entry);
   }
 
   private removeEntry(entry: SubscriptionEntry, forgetRevision = false): void {
@@ -326,6 +345,8 @@ export class MotionexSpreadsheetClient implements SpreadsheetClientContract {
     if (this.disposed) return;
     this.disposed = true;
     this.generation += 1;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     for (const entries of this.entries.values()) for (const entry of entries) entry.active = false;
     this.entries.clear(); this.knownRevisions.clear();
     for (const cleanup of this.socketListeners.splice(0)) cleanup();

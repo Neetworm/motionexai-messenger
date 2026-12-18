@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ApiClientError } from '@motionexai/contracts';
 import type { SpreadsheetClient, SpreadsheetEventHandler, SpreadsheetSnapshot, SpreadsheetSubscription } from '@motionexai/contracts';
 import { SpreadsheetCellConflictError } from '../spreadsheets-api';
 import { Session, pasteBlock } from '../../components/spreadsheets/session';
@@ -78,6 +79,16 @@ describe('spreadsheet presentation session', () => {
     expect(session.doc).toBeUndefined();
     expect(session.cells.size).toBe(0);
     expect(session.draft).toBeUndefined();
+  });
+
+  it('shows a recoverable sync error for an expired session instead of a permission revocation', async () => {
+    const client = { subscribe: vi.fn(async () => { throw new ApiClientError({ code: 'UNAUTHENTICATED', status: 401, requestId: 'expired', message: 'session expired' }); }) } as unknown as SpreadsheetClient;
+    const session = new Session(client, id, member, () => undefined);
+    session.start();
+    await vi.waitFor(() => expect(session.error).toBe(true));
+    expect(session.revoked).toBe(false);
+    expect(session.doc).toBeUndefined();
+    session.dispose();
   });
 
   it('enforces per-cell paste limits before issuing batch writes', () => {

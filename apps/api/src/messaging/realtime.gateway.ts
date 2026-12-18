@@ -96,10 +96,14 @@ export class RealtimeGateway {
           await socket.join(this.spreadsheetRoom(actor.tenantId, id));
           const snapshot = await this.spreadsheets!.getSnapshot(actor, id);
           ack?.({ ok: true, revision: snapshot.document.revision, role: snapshot.document.role });
-        } catch {
+        } catch (error) {
           const actor = socket.data.actor;
           if (requestedId && actor) await socket.leave(this.spreadsheetRoom(actor.tenantId, requestedId));
-          ack?.({ ok: false, error: 'not_found' });
+          // Session replacement and transient backend failures are recoverable;
+          // only a confirmed missing/unauthorized spreadsheet is a denial.
+          if (error instanceof NotFoundException) ack?.({ ok: false, error: 'not_found' });
+          else if (isExpectedRecipientDenial(error)) ack?.({ ok: false, error: 'unauthorized' });
+          else ack?.({ ok: false, error: 'unavailable' });
         }
       });
       socket.on('spreadsheet:unsubscribe', async (input: { spreadsheetId?: string }, ack?: (v: unknown) => void) => {
@@ -118,22 +122,31 @@ export class RealtimeGateway {
     const a=socket.data.actor; if(!a) throw new Error('unauthorized');
     let session;
     try { ({session}=await this.sessions.validate(a.token, requestNetwork(socket.request))); }
-    catch(error) { if(error instanceof InvalidSessionTokenError || error instanceof ForbiddenException || error instanceof UnauthorizedException) { await this.clearSpreadsheetRooms(socket); socket.disconnect(true); } throw error; }
+    catch(error) {
+      if(error instanceof InvalidSessionTokenError || error instanceof ForbiddenException || error instanceof UnauthorizedException) {
+        let membershipLost = false;
+        try { membershipLost = (await this.memberships.verifyActiveMembership(a.userId, a.tenantId)) === null; } catch { /* no access-loss signal on an inconclusive check */ }
+        await this.clearSpreadsheetRooms(socket, membershipLost);
+        socket.disconnect(true);
+      }
+      throw error;
+    }
     if(session.id!==a.sessionId||session.userId!==a.userId||session.currentTenantId!==a.tenantId) { await this.clearSpreadsheetRooms(socket); socket.disconnect(true); throw new StaleSocketAuthorizationError('session changed'); }
     const m=await this.memberships.verifyActiveMembership(a.userId,a.tenantId);
-    if(!m) { await this.clearSpreadsheetRooms(socket); socket.disconnect(true); throw new StaleSocketAuthorizationError('membership revoked'); }
+    if(!m) { await this.clearSpreadsheetRooms(socket, true); socket.disconnect(true); throw new StaleSocketAuthorizationError('membership revoked'); }
     socket.data.actor = { ...a, membershipId: m.id, role: m.role as ActorContext['role'] };
     return {userId:a.userId,tenantId:a.tenantId,role:m.role as typeof Roles[keyof typeof Roles]};
   }
 
-  /** Clear spreadsheet UI state before a stale or suspended socket is closed. */
-  private async clearSpreadsheetRooms(socket: ClientSocket): Promise<void> {
+  /** Leave spreadsheet rooms before closing an invalid socket. Emit the
+   * permanent access-loss event only when active membership was confirmed lost. */
+  private async clearSpreadsheetRooms(socket: ClientSocket, notifyAccessLoss = false): Promise<void> {
     const actor = socket.data.actor;
     if (!actor) return;
     const prefix = `tenant:${actor.tenantId}:spreadsheet:`;
     for (const name of [...socket.rooms]) {
       if (!name.startsWith(prefix)) continue;
-      socket.emit('spreadsheet:access_revoked', { spreadsheetId: name.slice(prefix.length) });
+      if (notifyAccessLoss) socket.emit('spreadsheet:access_revoked', { spreadsheetId: name.slice(prefix.length) });
       await socket.leave(name);
     }
   }

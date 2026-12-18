@@ -294,9 +294,66 @@ describe.skipIf(!databaseReady)('collaborative spreadsheets (isolated PostgreSQL
     await database.transactionWithTenant(tenantA, tx => tx.membership.update({ where: { id: editorMembership }, data: { status: 'active' } }));
     const terminatedSocket = await connect(editorTokenValue);
     expect((await socketAck(terminatedSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
-    const terminatedNotice = waitForSocketEvent<{ spreadsheetId: string }>(terminatedSocket, 'spreadsheet:access_revoked');
-    await database.session.update({ where: { id: editorSession }, data: { revokedAt: new Date() } });
+    let falseRevocations = 0;
+    terminatedSocket.on('spreadsheet:access_revoked', () => { falseRevocations++; });
+    const replacement = await sessions.issueSession({ userId: editorUser, keycloakSub: `m26-editor-${suffix}`, tenantId: tenantA });
+    await sessions.revoke(editorTokenValue);
     await (gateway as unknown as { recheckConnections(): Promise<void> }).recheckConnections();
-    await expect(terminatedNotice).resolves.toEqual({ spreadsheetId: sheet.id });
+    expect(terminatedSocket.connected).toBe(false);
+    expect(falseRevocations).toBe(0);
+    const renewedSocket = await connect(replacement.token);
+    expect((await socketAck(renewedSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
   }, 30_000);
+
+  it('keeps owner and editor collaboration stable through repeated application-session renewal', async () => {
+    if (!gateway || !http) throw new Error('Realtime gateway fixture is unavailable');
+    const sheet = await service.create(ownerActor(), 'M26 session renewal recovery');
+    documentIds.push(sheet.id);
+    await service.share(ownerActor(), sheet.id, [editorMembership], 'EDITOR');
+    const address = http.address();
+    if (!address || typeof address === 'string') throw new Error('Realtime test server did not bind');
+    const url = `http://127.0.0.1:${address.port}`;
+    const connect = async (token: string) => {
+      const socket = createSocket(url, { auth: { token }, transports: ['websocket'], reconnection: false });
+      sockets.push(socket);
+      await new Promise<void>((resolve, reject) => { socket.once('connect', resolve); socket.once('connect_error', reject); });
+      return socket;
+    };
+    let ownerToken = ownerTokenValue;
+    let editorToken = (await sessions.issueSession({ userId: editorUser, keycloakSub: `m26-editor-${suffix}`, tenantId: tenantA })).token;
+    let ownerSocket = await connect(ownerToken);
+    let editorSocket = await connect(editorToken);
+    let falseRevocations = 0;
+    for (const socket of [ownerSocket, editorSocket]) socket.on('spreadsheet:access_revoked', () => { falseRevocations++; });
+    expect((await socketAck(ownerSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
+    expect((await socketAck(editorSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
+
+    for (let cycle = 0; cycle < 3; cycle++) {
+      const nextOwner = await sessions.issueSession({ userId: ownerUser, keycloakSub: `m26-owner-${suffix}`, tenantId: tenantA });
+      const nextEditor = await sessions.issueSession({ userId: editorUser, keycloakSub: `m26-editor-${suffix}`, tenantId: tenantA });
+      const ownerDisconnect = waitForSocketEvent<string>(ownerSocket, 'disconnect');
+      const editorDisconnect = waitForSocketEvent<string>(editorSocket, 'disconnect');
+      await Promise.all([sessions.revoke(ownerToken), sessions.revoke(editorToken)]);
+      await (gateway as unknown as { recheckConnections(): Promise<void> }).recheckConnections();
+      await Promise.all([ownerDisconnect, editorDisconnect]);
+      expect(ownerSocket.connected).toBe(false);
+      expect(editorSocket.connected).toBe(false);
+      expect(falseRevocations).toBe(0);
+
+      ownerToken = nextOwner.token;
+      editorToken = nextEditor.token;
+      ownerSocket = await connect(ownerToken);
+      editorSocket = await connect(editorToken);
+      for (const socket of [ownerSocket, editorSocket]) socket.on('spreadsheet:access_revoked', () => { falseRevocations++; });
+      expect((await socketAck(ownerSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
+      expect((await socketAck(editorSocket, 'spreadsheet:subscribe', { spreadsheetId: sheet.id })).ok).toBe(true);
+
+      const operationId = randomUUID();
+      const edit = waitForCellEvent(editorSocket, operationId);
+      await service.editCell(ownerActor(), { operationId, spreadsheetId: sheet.id, row: cycle, column: 0, input: `renewal ${cycle}`, expectedCellVersion: 0 });
+      await (gateway as unknown as { dispatchSpreadsheetEvents(tenantId: string): Promise<void> }).dispatchSpreadsheetEvents(tenantA);
+      await expect(edit).resolves.toMatchObject({ type: 'cell_updated', spreadsheetId: sheet.id, operationId });
+      expect(falseRevocations).toBe(0);
+    }
+  }, 45_000);
 });

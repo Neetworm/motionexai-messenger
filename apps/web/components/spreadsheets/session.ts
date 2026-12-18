@@ -17,7 +17,9 @@ export function pasteBlock(start: number, text: string) {
 
 type LocalIssue = 'retry' | 'conflict' | 'permission';
 interface Local { input: string; op?: CellEditOperation; issue?: LocalIssue; queued?: boolean }
-const isAccessDenied = (error: unknown) => error instanceof ApiClientError && [401, 403, 404].includes(error.status);
+// Authentication expiry is recoverable through the existing AuthProvider and
+// must not be presented as an actual spreadsheet permission revocation.
+const isAccessDenied = (error: unknown) => error instanceof ApiClientError && [403, 404].includes(error.status);
 export const denied = isAccessDenied;
 
 /** One authorized spreadsheet view. Its async subscription is cancelled on disposal. */
