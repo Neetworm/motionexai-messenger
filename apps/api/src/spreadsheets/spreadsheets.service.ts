@@ -229,6 +229,28 @@ export class SpreadsheetsService {
         revision: result.revision,
         payload: { type: 'cell_updated', spreadsheetId: row.id, operationId: operation.operationId, actorMembershipId: current.membershipId, cell: { row: result.cell.row, column: result.cell.column, input: result.cell.input, version: result.cell.version }, revision: result.revision } as unknown as Prisma.InputJsonValue,
       } });
+      const recipients = await tx.membership.findMany({
+        where: {
+          tenantId: current.tenantId,
+          status: 'active',
+          id: { not: current.membershipId },
+          OR: [
+            { id: row.ownerMembershipId },
+            { spreadsheetCollaborations: { some: { tenantId: current.tenantId, spreadsheetId: row.id } } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (recipients.length) {
+        // One durable alert per recipient and spreadsheet per five-minute window.
+        // The unique (tenant,membership,eventKey) constraint deduplicates retries.
+        const window = Math.floor(Date.now() / 300_000);
+        const eventKey = `spreadsheet_changed:${row.id}:${window}`;
+        await tx.notificationJob.createMany({
+          data: recipients.map(({ id }) => ({ tenantId: current.tenantId, membershipId: id, spreadsheetId: row.id, kind: 'spreadsheet_changed', eventKey })),
+          skipDuplicates: true,
+        });
+      }
       return result;
     });
   }
