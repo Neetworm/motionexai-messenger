@@ -25,3 +25,4 @@ export * from './conditional-access';
 export * from './notifications';
 export * from './announcements';
 export * from './tasks';
+export * from './spreadsheets';

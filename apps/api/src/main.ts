@@ -13,6 +13,7 @@ import { MembershipService } from './auth/membership.service';
 import { PrismaService } from './database/prisma.service';
 import { MessagingService } from './messaging/messaging.service';
 import { validateTrustedProxyConfiguration } from './conditional-access/request-network';
+import { SpreadsheetsService } from './spreadsheets/spreadsheets.service';
 
 /** API bootstrap. Keep private API responses out of browser/proxy caches. */
 async function bootstrap(): Promise<void> {
@@ -32,7 +33,7 @@ async function bootstrap(): Promise<void> {
   app.setGlobalPrefix('v1');
   app.enableShutdownHooks();
   await app.listen(config.api.port);
-  const realtime = new RealtimeGateway(app.getHttpServer(), app.get(SessionService), app.get(MembershipService), app.get(PrismaService), app.get(MessagingService), app.get(NotificationsService));
+  const realtime = new RealtimeGateway(app.getHttpServer(), app.get(SessionService), app.get(MembershipService), app.get(PrismaService), app.get(MessagingService), app.get(NotificationsService), app.get(SpreadsheetsService));
   app.getHttpServer().on('close', () => void realtime.close());
   const logger = new Logger('Bootstrap');
   logger.log(`MotionexAI Messenger API listening on port ${config.api.port}`);

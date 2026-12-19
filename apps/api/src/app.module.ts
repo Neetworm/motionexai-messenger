@@ -11,6 +11,7 @@ import { AccessModule } from './conditional-access/access.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { AnnouncementsModule } from './announcements/announcements.module';
 import { TasksModule } from './tasks/tasks.module';
+import { SpreadsheetsModule } from './spreadsheets/spreadsheets.module';
 
 /**
  * Root application module.
@@ -33,6 +34,7 @@ import { TasksModule } from './tasks/tasks.module';
     NotificationsModule,
     AnnouncementsModule,
     TasksModule,
+    SpreadsheetsModule,
   ],
 })
 export class AppModule {}

@@ -7,7 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import type { ApiErrorBody, ErrorCodeValue } from '@motionexai/contracts';
+import { ErrorCode, type ApiErrorBody, type ErrorCodeValue } from '@motionexai/contracts';
 import { AccessPolicyDeniedError } from '../../conditional-access/access-error';
 
 /** Map an HTTP status to a stable machine-readable error code. */
@@ -51,6 +51,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = 'Internal server error';
     let details: ApiErrorBody['error']['details'];
+    let explicitCode: ErrorCodeValue | undefined;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -60,6 +61,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
       } else if (typeof body === 'object' && body !== null) {
         const obj = body as Record<string, unknown>;
         message = typeof obj.message === 'string' ? obj.message : exception.message;
+        if (typeof obj.code === 'string' && Object.values(ErrorCode).includes(obj.code as ErrorCodeValue)) explicitCode = obj.code as ErrorCodeValue;
+        if (Array.isArray(obj.details)) details = obj.details.filter((item): item is { field: string; message: string } => !!item && typeof item === 'object' && typeof (item as Record<string, unknown>).field === 'string' && typeof (item as Record<string, unknown>).message === 'string');
         if (Array.isArray(obj.message)) {
           details = obj.message.map((m) => ({ field: '', message: String(m) }));
         }
@@ -70,7 +73,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     const payload: ApiErrorBody = {
       error: {
-        code: exception instanceof AccessPolicyDeniedError ? "ACCESS_POLICY_DENIED" : statusToErrorCode(status),
+        code: exception instanceof AccessPolicyDeniedError ? "ACCESS_POLICY_DENIED" : explicitCode ?? statusToErrorCode(status),
         message,
         details,
       },

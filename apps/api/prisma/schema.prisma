@@ -69,6 +69,8 @@ model Organization {
   notificationPreferences NotificationPreference[]
   announcements Announcement[]
   workTasks WorkTask[]
+  spreadsheets SpreadsheetDocument[]
+  spreadsheetOutboxEvents SpreadsheetOutboxEvent[]
   @@map("organizations")
 }
 
@@ -171,6 +173,10 @@ model Membership {
   createdWorkTasks WorkTask[] @relation("TaskCreator")
   assignedWorkTasks WorkTask[] @relation("TaskAssignee")
   workTaskHistory WorkTaskHistory[]
+  ownedSpreadsheets SpreadsheetDocument[] @relation("SpreadsheetOwner")
+  spreadsheetCollaborations SpreadsheetCollaborator[]
+  spreadsheetEditOperations SpreadsheetEditOperation[]
+  spreadsheetOutboxEvents SpreadsheetOutboxEvent[]
   @@unique([tenantId, id], name: "uq_membership_tenant_id", map: "uq_membership_tenant_id")
   /// A user may hold at most one membership per tenant.
   @@unique([tenantId, userId], name: "uq_membership_tenant_user")
@@ -621,6 +627,7 @@ model NotificationPreference {
  meetingInvites Boolean @default(true) @map("meeting_invites")
  announcements Boolean @default(true)
  tasks Boolean @default(true)
+ spreadsheetShares Boolean @default(true) @map("spreadsheet_shares")
  sound Boolean @default(false)
  browser Boolean @default(false)
  tenant Organization @relation(fields:[tenantId],references:[id],onDelete:Cascade)
@@ -639,6 +646,7 @@ model NotificationJob {
  meetingId String? @map("meeting_id") @db.Uuid
  announcementId String? @map("announcement_id") @db.Uuid
  taskId String? @map("task_id") @db.Uuid
+ spreadsheetId String? @map("spreadsheet_id") @db.Uuid
  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
  retryAt DateTime @default(now()) @map("retry_at") @db.Timestamptz(6)
  attempts Int @default(0)
@@ -650,8 +658,10 @@ model NotificationJob {
  meeting Meeting? @relation(fields:[tenantId,meetingId],references:[tenantId,id],onDelete:Cascade)
  announcement Announcement? @relation(fields:[tenantId,announcementId],references:[tenantId,id],onDelete:Cascade,map:"notification_jobs_announcement_fkey")
  task WorkTask? @relation(fields:[tenantId,taskId],references:[tenantId,id],onDelete:Cascade,map:"notification_jobs_task_fkey")
+ spreadsheet SpreadsheetDocument? @relation(fields:[tenantId,spreadsheetId],references:[tenantId,id],onDelete:Cascade,map:"notification_jobs_spreadsheet_fkey")
  @@index([tenantId,announcementId],map:"notification_jobs_announcement_idx")
  @@index([tenantId,taskId],map:"notification_jobs_task_idx")
+ @@index([tenantId,spreadsheetId],map:"notification_jobs_spreadsheet_idx")
  @@unique([tenantId,membershipId,eventKey])
  @@index([tenantId,state,retryAt,id],map:"notification_jobs_pending_idx")
  @@index([tenantId,membershipId,state,createdAt(sort:Desc),id(sort:Desc)],map:"notification_jobs_inbox_idx")
@@ -758,4 +768,86 @@ model WorkTaskHistory {
  actor Membership @relation(fields:[tenantId,actorMembershipId],references:[tenantId,id],onDelete:NoAction)
  @@unique([tenantId,taskId,version],map:"uq_work_task_history_version")
  @@map("work_task_history")
+}
+
+model SpreadsheetDocument {
+ id String @id @default(uuid()) @db.Uuid
+ tenantId String @map("tenant_id") @db.Uuid
+ ownerMembershipId String @map("owner_membership_id") @db.Uuid
+ title String @db.VarChar(200)
+ revision Int @default(0)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+ updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+ tenant Organization @relation(fields:[tenantId],references:[id],onDelete:Cascade)
+ owner Membership @relation("SpreadsheetOwner",fields:[tenantId,ownerMembershipId],references:[tenantId,id],onDelete:Restrict)
+ collaborators SpreadsheetCollaborator[]
+ cells SpreadsheetCell[]
+ operations SpreadsheetEditOperation[]
+ outboxEvents SpreadsheetOutboxEvent[]
+ notificationJobs NotificationJob[]
+ @@unique([tenantId,id],map:"uq_spreadsheets_tenant_id")
+ @@index([tenantId,ownerMembershipId,updatedAt(sort:Desc),id(sort:Desc)],map:"spreadsheets_owner_idx")
+ @@index([tenantId,updatedAt(sort:Desc),id(sort:Desc)],map:"spreadsheets_updated_idx")
+ @@map("spreadsheet_documents")
+}
+
+model SpreadsheetCollaborator {
+ tenantId String @map("tenant_id") @db.Uuid
+ spreadsheetId String @map("spreadsheet_id") @db.Uuid
+ membershipId String @map("membership_id") @db.Uuid
+ role String @db.VarChar(16)
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+ document SpreadsheetDocument @relation(fields:[tenantId,spreadsheetId],references:[tenantId,id],onDelete:Cascade)
+ membership Membership @relation(fields:[tenantId,membershipId],references:[tenantId,id],onDelete:Cascade)
+ @@id([tenantId,spreadsheetId,membershipId])
+ @@index([tenantId,membershipId,spreadsheetId],map:"spreadsheet_collaborator_member_idx")
+ @@map("spreadsheet_collaborators")
+}
+
+model SpreadsheetCell {
+ tenantId String @map("tenant_id") @db.Uuid
+ spreadsheetId String @map("spreadsheet_id") @db.Uuid
+ row Int
+ column Int
+ input String @db.Text
+ version Int
+ updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+ document SpreadsheetDocument @relation(fields:[tenantId,spreadsheetId],references:[tenantId,id],onDelete:Cascade)
+ @@id([tenantId,spreadsheetId,row,column])
+ @@map("spreadsheet_cells")
+}
+
+model SpreadsheetEditOperation {
+ id String @id @default(uuid()) @db.Uuid
+ tenantId String @map("tenant_id") @db.Uuid
+ operationId String @map("operation_id") @db.Uuid
+ spreadsheetId String @map("spreadsheet_id") @db.Uuid
+ membershipId String @map("membership_id") @db.Uuid
+ payloadHash String @map("payload_hash") @db.Char(64)
+ result Json
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+ document SpreadsheetDocument @relation(fields:[tenantId,spreadsheetId],references:[tenantId,id],onDelete:Cascade)
+ membership Membership @relation(fields:[tenantId,membershipId],references:[tenantId,id],onDelete:Restrict)
+ @@unique([tenantId,operationId],map:"uq_spreadsheet_edit_operation")
+ @@index([tenantId,spreadsheetId,createdAt],map:"spreadsheet_edit_operation_doc_idx")
+ @@map("spreadsheet_edit_operations")
+}
+
+model SpreadsheetOutboxEvent {
+ id String @id @default(uuid()) @db.Uuid
+ tenantId String @map("tenant_id") @db.Uuid
+ spreadsheetId String @map("spreadsheet_id") @db.Uuid
+ actorMembershipId String? @map("actor_membership_id") @db.Uuid
+ eventType String @map("event_type") @db.VarChar(32)
+ revision Int?
+ payload Json
+ createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+ processedAt DateTime? @map("processed_at") @db.Timestamptz(6)
+ attempts Int @default(0)
+ tenant Organization @relation(fields:[tenantId],references:[id],onDelete:Cascade)
+ document SpreadsheetDocument @relation(fields:[tenantId,spreadsheetId],references:[tenantId,id],onDelete:Cascade)
+ actor Membership? @relation(fields:[tenantId,actorMembershipId],references:[tenantId,id],onDelete:Restrict)
+ @@index([tenantId,processedAt,createdAt,id],map:"spreadsheet_outbox_pending_idx")
+ @@index([tenantId,spreadsheetId,revision],map:"spreadsheet_outbox_revision_idx")
+ @@map("spreadsheet_outbox_events")
 }
