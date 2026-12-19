@@ -69,8 +69,12 @@ function fixture(options: FixtureOptions = {}) {
       update: vi.fn(async ({ where, data }: any) => { const id = where.tenantId_spreadsheetId_membershipId.membershipId; const value = { membershipId: id, role: data.role }; collaborators.set(id, value); return value; }),
       delete: vi.fn(async ({ where }: any) => collaborators.delete(where.tenantId_spreadsheetId_membershipId.membershipId)),
     },
-    membership: { findMany: vi.fn(async ({ where }: any) => where.id.in.filter((id: string) => id !== viewerId || options.grantRole !== 'VIEWER').map((id: string) => ({ id }))) },
-    notificationJob: { createMany: vi.fn(async () => ({ count: 0 })) },
+    membership: { findMany: vi.fn(async ({ where }: any) => {
+      if (where.id?.in) return where.id.in.filter((id: string) => id !== viewerId || options.grantRole !== 'VIEWER').map((id: string) => ({ id }));
+      const active = [row.ownerMembershipId, ...collaborators.keys()];
+      return active.filter(id => id !== where.id?.not).map(id => ({ id }));
+    }) },
+    notificationJob: { createMany: vi.fn(async (_args: { data: Array<{ membershipId: string; spreadsheetId: string; kind: string; eventKey: string }>; skipDuplicates?: boolean }) => ({ count: 0 })) },
   };
   const db = {
     transactionWithTenant: vi.fn(async (_tenant: string, work: (tx: any) => Promise<unknown>) => {
@@ -184,6 +188,21 @@ describe('SpreadsheetsService', () => {
     const otherActor = fixture({ membershipId: editorId, grantRole: 'EDITOR' });
     otherActor.operations.set(operationA, { spreadsheetId: sheetId, membershipId: ownerId, payloadHash, result });
     await expect(otherActor.service.editCell(otherActor.actor, request)).rejects.toMatchObject({ response: expect.objectContaining({ code: 'OPERATION_ID_REUSED' }) });
+  });
+
+  it('queues active collaborator change alerts, excludes the actor, groups edits, and does not enqueue an exact retry', async () => {
+    const f = fixture();
+    await f.service.share(f.actor, sheetId, [editorId, viewerId], 'EDITOR');
+    f.tx.notificationJob.createMany.mockClear();
+    const first = await f.service.editCell(f.actor, operation(operationA));
+    const firstJobs = f.tx.notificationJob.createMany.mock.calls[0]![0].data;
+    expect(firstJobs.map((job: { membershipId: string; kind: string }) => [job.membershipId, job.kind])).toEqual([[editorId, 'spreadsheet_changed'], [viewerId, 'spreadsheet_changed']]);
+    expect(firstJobs.every((job: { spreadsheetId: string; eventKey: string }) => job.spreadsheetId === sheetId && job.eventKey.startsWith(`spreadsheet_changed:${sheetId}:`))).toBe(true);
+    await expect(f.service.editCell(f.actor, operation(operationA))).resolves.toEqual(first);
+    expect(f.tx.notificationJob.createMany).toHaveBeenCalledOnce();
+    await f.service.editCell(f.actor, operation(operationB, 0, 1, 'another edit'));
+    const secondJobs = f.tx.notificationJob.createMany.mock.calls[1]![0].data;
+    expect(secondJobs.map((job: { eventKey: string }) => job.eventKey)).toEqual(firstJobs.map((job: { eventKey: string }) => job.eventKey));
   });
 
   it('does not allow owner replacement or removal through collaborator routes', async () => {

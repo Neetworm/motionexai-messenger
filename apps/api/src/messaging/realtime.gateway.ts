@@ -229,11 +229,11 @@ export class RealtimeGateway {
       if (event.eventType === 'access_revoked') {
         const membershipId = payload.membershipId;
         if (typeof membershipId !== 'string') { await this.spreadsheets.markEventProcessed(tenantId, event.id); continue; }
+        const room = this.spreadsheetRoom(tenantId, spreadsheetId);
         const clients = [...this.io.sockets.sockets.values()].filter(s => {
           const a = (s as ClientSocket).data.actor;
-          return a?.tenantId === tenantId && a.membershipId === membershipId;
+          return a?.tenantId === tenantId && a.membershipId === membershipId && s.rooms.has(room);
         });
-        const room = this.spreadsheetRoom(tenantId, spreadsheetId);
         let failed = false;
         await mapInBatches(clients, 4, async recipient => {
           const client = recipient as ClientSocket;

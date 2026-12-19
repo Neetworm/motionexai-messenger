@@ -223,6 +223,58 @@ describe.skipIf(!databaseReady)('collaborative spreadsheets (isolated PostgreSQL
     await notifications.updatePreferences({ ...editorActor(), sessionId: editorSession }, DEFAULT_NOTIFICATION_PREFERENCES);
   });
 
+  it('notifies active collaborators on edits with preference checks, per-window deduplication, self exclusion, and live access filtering', async () => {
+    const sheet = await service.create(ownerActor(), 'M26 change notifications');
+    documentIds.push(sheet.id);
+    await service.share(ownerActor(), sheet.id, [editorMembership, viewerMembership], 'EDITOR');
+    await notifications.processTenant(tenantA); // drain the separate share alerts
+    await notifications.updatePreferences({ ...viewerActor(), sessionId: viewerSession }, { ...DEFAULT_NOTIFICATION_PREFERENCES, spreadsheetChanges: false });
+
+    const editorEdit = { operationId: randomUUID(), spreadsheetId: sheet.id, row: 2, column: 3, input: 'editor change', expectedCellVersion: 0 };
+    const editorResult = await service.editCell(editorActor(), editorEdit);
+    await expect(service.editCell(editorActor(), editorEdit)).resolves.toEqual(editorResult);
+    await service.editCell(editorActor(), { ...editorEdit, operationId: randomUUID(), column: 4, input: 'grouped change' });
+    await notifications.processTenant(tenantA);
+
+    let jobs = await database.transactionWithTenant(tenantA, tx => tx.notificationJob.findMany({ where: { tenantId: tenantA, spreadsheetId: sheet.id, kind: 'spreadsheet_changed' }, select: { membershipId: true, eventKey: true, state: true } }));
+    expect(jobs).toHaveLength(2); // unique recipient/window key groups multiple edits and retries
+    expect(jobs.map(job => job.membershipId).sort()).toEqual([ownerMembership, viewerMembership].sort()); // actor editor excluded
+    expect(jobs.map(job => job.state).sort()).toEqual(['ready', 'suppressed']);
+    expect((await notifications.list({ ...ownerActor(), sessionId: ownerSession })).items).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'spreadsheet_changed', target: { type: 'spreadsheet', spreadsheetId: sheet.id } })]));
+    expect((await notifications.list({ ...editorActor(), sessionId: editorSession })).items.some(item => item.kind === 'spreadsheet_changed' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === sheet.id)).toBe(false);
+    expect((await notifications.list({ ...viewerActor(), sessionId: viewerSession })).items.some(item => item.kind === 'spreadsheet_changed' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === sheet.id)).toBe(false);
+    expect((await notifications.list({ ...otherActor(), sessionId: otherSession })).items.some(item => item.kind === 'spreadsheet_changed' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === sheet.id)).toBe(false);
+
+    await notifications.updatePreferences({ ...viewerActor(), sessionId: viewerSession }, DEFAULT_NOTIFICATION_PREFERENCES);
+    const secondSheet = await service.create(ownerActor(), 'M26 authorized notification target');
+    documentIds.push(secondSheet.id);
+    await service.share(ownerActor(), secondSheet.id, [editorMembership, viewerMembership], 'VIEWER');
+    await notifications.processTenant(tenantA);
+    await service.editCell(ownerActor(), { operationId: randomUUID(), spreadsheetId: secondSheet.id, row: 0, column: 0, input: 'owner change', expectedCellVersion: 0 });
+    await notifications.processTenant(tenantA);
+    const editorPage = await notifications.list({ ...editorActor(), sessionId: editorSession });
+    const editorAlert = editorPage.items.find(item => item.kind === 'spreadsheet_changed' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === secondSheet.id);
+    expect(editorAlert?.target).toEqual({ type: 'spreadsheet', spreadsheetId: secondSheet.id });
+    expect((await notifications.list({ ...viewerActor(), sessionId: viewerSession })).items.some(item => item.kind === 'spreadsheet_changed' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === secondSheet.id)).toBe(true);
+    await service.revoke(ownerActor(), secondSheet.id, editorMembership);
+    expect((await notifications.list({ ...editorActor(), sessionId: editorSession })).items.some(item => item.kind === 'spreadsheet_changed' && item.target.type === 'spreadsheet' && item.target.spreadsheetId === secondSheet.id)).toBe(false);
+    await expect(notifications.read({ ...editorActor(), sessionId: editorSession }, editorAlert!.id)).rejects.toBeInstanceOf(NotFoundException);
+
+    const suspensionSheet = await service.create(ownerActor(), 'M26 suspended notification recipient');
+    documentIds.push(suspensionSheet.id);
+    await service.share(ownerActor(), suspensionSheet.id, [viewerMembership], 'VIEWER');
+    await notifications.processTenant(tenantA);
+    await service.editCell(ownerActor(), { operationId: randomUUID(), spreadsheetId: suspensionSheet.id, row: 0, column: 0, input: 'pending for viewer', expectedCellVersion: 0 });
+    await database.transactionWithTenant(tenantA, tx => tx.membership.update({ where: { id: viewerMembership }, data: { status: 'suspended' } }));
+    try {
+      await notifications.processTenant(tenantA);
+      const suspendedJobs = await database.transactionWithTenant(tenantA, tx => tx.notificationJob.findMany({ where: { tenantId: tenantA, spreadsheetId: suspensionSheet.id, kind: 'spreadsheet_changed' }, select: { state: true } }));
+      expect(suspendedJobs).toEqual([{ state: 'suppressed' }]);
+    } finally {
+      await database.transactionWithTenant(tenantA, tx => tx.membership.update({ where: { id: viewerMembership }, data: { status: 'active' } }));
+    }
+  });
+
   it('denies unauthorized realtime subscriptions and sends no cell content after revocation commits', async () => {
     const sheet = await service.create(ownerActor(), 'M26 realtime sheet');
     documentIds.push(sheet.id);
@@ -233,7 +285,8 @@ describe.skipIf(!databaseReady)('collaborative spreadsheets (isolated PostgreSQL
     expect(await memberships.verifyActiveMembership(ownerUser, tenantA)).toMatchObject({ id: ownerMembership, status: 'active' });
     http = createServer();
     gateway = new RealtimeGateway(http, sessions, memberships, database, new MessagingService(database, rbac), undefined, service);
-    clearInterval((gateway as unknown as { timer: NodeJS.Timeout }).timer);
+    clearInterval((gateway as unknown as { timer: NodeJS.Timeout; accessTimer: NodeJS.Timeout }).timer);
+    clearInterval((gateway as unknown as { timer: NodeJS.Timeout; accessTimer: NodeJS.Timeout }).accessTimer);
     await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
     const address = http.address();
     if (!address || typeof address === 'string') throw new Error('Realtime test server did not bind');

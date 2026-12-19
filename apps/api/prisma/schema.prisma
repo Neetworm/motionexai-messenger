@@ -628,6 +628,7 @@ model NotificationPreference {
  announcements Boolean @default(true)
  tasks Boolean @default(true)
  spreadsheetShares Boolean @default(true) @map("spreadsheet_shares")
+ spreadsheetChanges Boolean @default(true) @map("spreadsheet_changes")
  sound Boolean @default(false)
  browser Boolean @default(false)
  tenant Organization @relation(fields:[tenantId],references:[id],onDelete:Cascade)
